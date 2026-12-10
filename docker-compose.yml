@@ -9,6 +9,9 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       UPLOAD_DIR: /data/uploads
       DEMO_MODE: ${DEMO_MODE:-true}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@medimate.local}
     volumes: [uploads:/data/uploads]
     ports: ["8000:8000"]
     depends_on:
