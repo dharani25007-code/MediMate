@@ -20,6 +20,7 @@ import {
 import {
   Activity,
   AlertTriangle,
+  Bell,
   BookOpen,
   Bot,
   CalendarClock,
@@ -33,9 +34,14 @@ import {
   PackagePlus,
   Pill,
   Plus,
+  RefreshCw,
+  Send,
   Settings,
   ShieldCheck,
+  Smartphone,
+  Trash2,
   UserRound,
+  Watch,
   X,
 } from "lucide-react";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
@@ -44,6 +50,47 @@ import "./styles.css";
 const API = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000" : "");
 type Any = Record<string, any>;
 const hasSession = () => localStorage.getItem("medimate_session") === "1";
+
+function urlBase64ToUint8Array(base64String: string) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = window.atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) output[i] = raw.charCodeAt(i);
+  return output;
+}
+function detectDeviceLabel() {
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPod/i.test(ua)) return "iPhone / Apple Watch";
+  if (/iPad/i.test(ua)) return "iPad";
+  if (/Android/i.test(ua)) return "Android Phone / Watch";
+  if (/Mac/i.test(ua)) return "Mac Browser";
+  if (/Windows/i.test(ua)) return "Windows Browser";
+  return "Web Browser";
+}
+function isIosBrowser() {
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+function isStandalonePwa() {
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (navigator as Any).standalone === true
+  );
+}
+function syncAppBadge(count: number) {
+  const nav = navigator as Any;
+  if (typeof nav.setAppBadge === "function") {
+    void (count > 0 ? nav.setAppBadge(count) : nav.clearAppBadge?.()).catch(() => undefined);
+  }
+}
+function randomNtfyTopic() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return "medimate-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 async function api(path: string, options: RequestInit = {}) {
   const res = await fetch(API + path, {
     ...options,
@@ -238,6 +285,17 @@ function Shell() {
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
   const me = q("me", "/api/auth/me");
+  useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("medimate-notifications");
+    channel.onmessage = () => {
+      void client.invalidateQueries();
+    };
+    return () => channel.close();
+  }, []);
   if (me.isLoading) return <Loading />;
   if (me.isError) {
     localStorage.removeItem("medimate_session");
@@ -339,6 +397,9 @@ function Dashboard() {
   const d = q("dashboard", "/api/dashboard");
   const me = q("me", "/api/auth/me");
   const firstName = (me.data?.full_name || "").trim().split(/\s+/)[0];
+  useEffect(() => {
+    if (d.data) syncAppBadge((d.data.overdue || 0) + (d.data.missed || 0));
+  }, [d.data]);
   if (d.isLoading) return <Loading />;
   if (d.isError) return <ErrorBox error={d.error} retry={d.refetch} />;
   const x = d.data;
@@ -845,7 +906,13 @@ function Schedule() {
       <PageHead
         title="Today’s schedule"
         description="Mark each dose as taken, skipped or missed. Taken doses are deducted from your stock."
-      />
+      >
+        <div className="quick">
+          <NavLink to="/settings">
+            <Bell /> Alert settings
+          </NavLink>
+        </div>
+      </PageHead>
       {d.isLoading ? (
         <Loading />
       ) : d.isError ? (
@@ -2473,6 +2540,573 @@ const CONSENT_CATEGORIES = [
   ["stock", "Stock levels", "How much medicine you have left"],
   ["knowledge", "My documents", "Notes you uploaded to the Knowledge base"],
 ] as const;
+function NotificationSettingsCard() {
+  const qc = useQueryClient();
+  const prefs = q("notif-prefs", "/api/notifications/preferences");
+  const history = q("notif-history", "/api/notifications/history");
+  const [form, setForm] = useState({
+    enabled: true,
+    due_reminders: true,
+    overdue_reminders: true,
+    missed_reminders: true,
+    low_stock_reminders: true,
+    lead_minutes: 0,
+    quiet_hours_enabled: false,
+    quiet_start: "22:00",
+    quiet_end: "07:00",
+    ntfy_enabled: false,
+    ntfy_server_url: "https://ntfy.sh",
+    ntfy_topic: "",
+    ntfy_token: "",
+    public_base_url: "",
+  });
+  const [clearToken, setClearToken] = useState(false);
+  const [currentEndpoint, setCurrentEndpoint] = useState("");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState("");
+  const [testNotice, setTestNotice] = useState("");
+  const [savedFlag, setSavedFlag] = useState(false);
+
+  useEffect(() => {
+    if (!prefs.data) return;
+    setForm((prev) => ({
+      enabled: !!prefs.data.enabled,
+      due_reminders: !!prefs.data.due_reminders,
+      overdue_reminders: !!prefs.data.overdue_reminders,
+      missed_reminders: !!prefs.data.missed_reminders,
+      low_stock_reminders: !!prefs.data.low_stock_reminders,
+      lead_minutes: Number(prefs.data.lead_minutes ?? 0),
+      quiet_hours_enabled: !!prefs.data.quiet_hours_enabled,
+      quiet_start: prefs.data.quiet_start || "22:00",
+      quiet_end: prefs.data.quiet_end || "07:00",
+      ntfy_enabled: !!prefs.data.ntfy_enabled,
+      ntfy_server_url: prefs.data.ntfy_server_url || "https://ntfy.sh",
+      ntfy_topic: prefs.data.ntfy_topic || "",
+      ntfy_token: prev.ntfy_token,
+      public_base_url:
+        prefs.data.public_base_url ||
+        (window.location.hostname !== "localhost" &&
+        window.location.hostname !== "127.0.0.1"
+          ? window.location.origin
+          : ""),
+    }));
+  }, [prefs.data]);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    navigator.serviceWorker.ready
+      .then((reg) => reg.pushManager.getSubscription())
+      .then((sub) => setCurrentEndpoint(sub?.endpoint || ""))
+      .catch(() => undefined);
+  }, []);
+
+  const buildPayload = () => ({
+    enabled: form.enabled,
+    due_reminders: form.due_reminders,
+    overdue_reminders: form.overdue_reminders,
+    missed_reminders: form.missed_reminders,
+    low_stock_reminders: form.low_stock_reminders,
+    lead_minutes: form.lead_minutes,
+    quiet_hours_enabled: form.quiet_hours_enabled,
+    quiet_start: form.quiet_start,
+    quiet_end: form.quiet_end,
+    ntfy_enabled: form.ntfy_enabled,
+    ntfy_server_url: form.ntfy_server_url,
+    ntfy_topic: form.ntfy_topic,
+    ntfy_token: clearToken ? "" : form.ntfy_token.trim() ? form.ntfy_token.trim() : null,
+    public_base_url: form.public_base_url,
+  });
+
+  const savePrefs = useMutation({
+    mutationFn: () =>
+      api("/api/notifications/preferences", {
+        method: "PUT",
+        body: JSON.stringify(buildPayload()),
+      }),
+    onSuccess: () => {
+      setClearToken(false);
+      setForm((f) => ({ ...f, ntfy_token: "" }));
+      setSavedFlag(true);
+      void qc.invalidateQueries({ queryKey: ["notif-prefs"] });
+    },
+  });
+
+  const removeSub = useMutation({
+    mutationFn: (id: number) =>
+      api(`/api/notifications/subscriptions/${id}`, { method: "DELETE" }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["notif-prefs"] }),
+  });
+
+  const sendTest = useMutation({
+    mutationFn: async () => {
+      await api("/api/notifications/preferences", {
+        method: "PUT",
+        body: JSON.stringify(buildPayload()),
+      });
+      return api("/api/notifications/test", { method: "POST" });
+    },
+    onSuccess: (res) => {
+      setTestNotice(`Test sent via ${(res.channels || []).join(" + ") || "push"}.`);
+      void qc.invalidateQueries({ queryKey: ["notif-prefs"] });
+      void qc.invalidateQueries({ queryKey: ["notif-history"] });
+    },
+  });
+
+  const enableDevicePush = async () => {
+    setPushError("");
+    setTestNotice("");
+    if (!window.isSecureContext) {
+      setPushError("Web Push requires HTTPS on phones (localhost works on this PC). Use ntfy below for local HTTP.");
+      return;
+    }
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || typeof Notification === "undefined") {
+      setPushError(
+        isIosBrowser() && !isStandalonePwa()
+          ? "On iPhone/iPad, tap Share → Add to Home Screen first, then open MediMate from your Home Screen."
+          : "This browser does not support Web Push notifications.",
+      );
+      return;
+    }
+    const vapidKey = prefs.data?.vapid_public_key;
+    if (!vapidKey) {
+      setPushError("Server push key is still loading. Try again in a moment.");
+      return;
+    }
+    setPushBusy(true);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setPushError("Notification permission was not granted in browser settings.");
+        return;
+      }
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        });
+      }
+      const json = sub.toJSON();
+      await api("/api/notifications/subscriptions", {
+        method: "POST",
+        body: JSON.stringify({
+          endpoint: sub.endpoint,
+          keys: json.keys || {},
+          device_label: detectDeviceLabel(),
+        }),
+      });
+      setCurrentEndpoint(sub.endpoint);
+      void qc.invalidateQueries({ queryKey: ["notif-prefs"] });
+    } catch (err: any) {
+      setPushError(err?.message || "Could not enable device notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const disableDevicePush = async () => {
+    setPushError("");
+    setPushBusy(true);
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          await api("/api/notifications/unsubscribe", {
+            method: "POST",
+            body: JSON.stringify({ endpoint: sub.endpoint }),
+          });
+          await sub.unsubscribe();
+        }
+      }
+      setCurrentEndpoint("");
+      void qc.invalidateQueries({ queryKey: ["notif-prefs"] });
+    } catch (err: any) {
+      setPushError(err?.message || "Could not unsubscribe this device.");
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const subscriptions = prefs.data?.subscriptions || [];
+  const thisDeviceSubscribed = Boolean(
+    currentEndpoint && subscriptions.some((s: Any) => s.endpoint === currentEndpoint),
+  );
+  const iosNeedsHomeScreen = isIosBrowser() && !isStandalonePwa();
+  const perm = typeof Notification !== "undefined" ? Notification.permission : "unsupported";
+
+  return (
+    <article className="card">
+      <Bell />
+      <h2>Phone &amp; smartwatch alerts</h2>
+      <p>
+        Get due, overdue, missed-dose, and low-stock notifications on Android,
+        iPhone, Wear OS, Galaxy Watch, and Apple Watch — with one-tap{" "}
+        <b>Mark Taken</b> and <b>Skip</b> actions.
+      </p>
+
+      <label className="notif-switch">
+        <input
+          type="checkbox"
+          checked={form.enabled}
+          onChange={(e) => {
+            setSavedFlag(false);
+            setForm({ ...form, enabled: e.target.checked });
+          }}
+        />
+        <span /> Enable medication reminders
+      </label>
+
+      <div className={"consent-list" + (form.enabled ? "" : " off")}>
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={!form.enabled}
+            checked={form.due_reminders}
+            onChange={(e) => {
+              setSavedFlag(false);
+              setForm({ ...form, due_reminders: e.target.checked });
+            }}
+          />
+          <span>
+            <b>Dose due reminders</b>
+            <small>Alert when a scheduled dose is coming up or due</small>
+          </span>
+        </label>
+
+        {form.due_reminders && (
+          <div className="notif-box">
+            <label>
+              Remind before dose time
+              <select
+                disabled={!form.enabled}
+                value={form.lead_minutes}
+                onChange={(e) => {
+                  setSavedFlag(false);
+                  setForm({ ...form, lead_minutes: Number(e.target.value) });
+                }}
+              >
+                <option value={0}>At exact scheduled time (0 min)</option>
+                <option value={5}>5 minutes before</option>
+                <option value={10}>10 minutes before</option>
+                <option value={15}>15 minutes before</option>
+                <option value={30}>30 minutes before</option>
+              </select>
+            </label>
+          </div>
+        )}
+
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={!form.enabled}
+            checked={form.overdue_reminders}
+            onChange={(e) => {
+              setSavedFlag(false);
+              setForm({ ...form, overdue_reminders: e.target.checked });
+            }}
+          />
+          <span>
+            <b>Overdue follow-up</b>
+            <small>Follow up once if a dose stays unconfirmed after due time</small>
+          </span>
+        </label>
+
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={!form.enabled}
+            checked={form.missed_reminders}
+            onChange={(e) => {
+              setSavedFlag(false);
+              setForm({ ...form, missed_reminders: e.target.checked });
+            }}
+          />
+          <span>
+            <b>Missed window alert</b>
+            <small>Notify when an unconfirmed dose enters the missed window</small>
+          </span>
+        </label>
+
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={!form.enabled}
+            checked={form.low_stock_reminders}
+            onChange={(e) => {
+              setSavedFlag(false);
+              setForm({ ...form, low_stock_reminders: e.target.checked });
+            }}
+          />
+          <span>
+            <b>Low-stock refill alerts</b>
+            <small>Daily reminder when a medicine hits its low-stock threshold</small>
+          </span>
+        </label>
+
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={!form.enabled}
+            checked={form.quiet_hours_enabled}
+            onChange={(e) => {
+              setSavedFlag(false);
+              setForm({ ...form, quiet_hours_enabled: e.target.checked });
+            }}
+          />
+          <span>
+            <b>Quiet hours</b>
+            <small>Pause scheduled reminders during sleep hours (in your profile timezone)</small>
+          </span>
+        </label>
+
+        {form.quiet_hours_enabled && (
+          <div className="notif-box time-pair">
+            <label>
+              Quiet start
+              <input
+                type="time"
+                disabled={!form.enabled}
+                value={form.quiet_start}
+                onChange={(e) => {
+                  setSavedFlag(false);
+                  setForm({ ...form, quiet_start: e.target.value });
+                }}
+              />
+            </label>
+            <label>
+              Quiet end
+              <input
+                type="time"
+                disabled={!form.enabled}
+                value={form.quiet_end}
+                onChange={(e) => {
+                  setSavedFlag(false);
+                  setForm({ ...form, quiet_end: e.target.value });
+                }}
+              />
+            </label>
+          </div>
+        )}
+      </div>
+
+      <div className="notif-box">
+        <h3><Smartphone size={16} /> <Watch size={16} /> Native PWA Web Push</h3>
+        <div className="notif-row">
+          {thisDeviceSubscribed ? (
+            <span className="pill-ok"><Check size={14} /> Subscribed on this device</span>
+          ) : (
+            <span className="pill-warn">Not subscribed on this browser</span>
+          )}
+          {thisDeviceSubscribed ? (
+            <button type="button" className="secondary" disabled={pushBusy} onClick={disableDevicePush}>
+              Disable on this device
+            </button>
+          ) : (
+            <button type="button" className="secondary" disabled={pushBusy || !prefs.data?.vapid_public_key} onClick={enableDevicePush}>
+              {pushBusy ? "Connecting…" : "Enable on this device"}
+            </button>
+          )}
+        </div>
+        {iosNeedsHomeScreen && (
+          <p className="fine">
+            <b>iPhone &amp; Apple Watch:</b> Open in Safari, tap <b>Share → Add to Home Screen</b>,
+            then open MediMate from your Home Screen icon to allow push notifications.
+          </p>
+        )}
+        {!window.isSecureContext && (
+          <p className="fine">
+            Phone browsers require <b>HTTPS</b> for Web Push (<code>localhost</code> works on this PC).
+            If running locally over HTTP, enable <b>ntfy</b> below to receive instant phone &amp; watch alerts.
+          </p>
+        )}
+        {perm === "denied" && (
+          <p className="fine">Browser notifications are blocked — allow notifications in site settings and retry.</p>
+        )}
+        {pushError && <ErrorBox error={{ message: pushError }} />}
+
+        {subscriptions.length > 0 && (
+          <div className="device-list">
+            {subscriptions.map((sub: Any) => (
+              <div className="device-row" key={sub.id}>
+                <span>
+                  <b>{sub.device_label || "Browser device"}</b>
+                  <small>{sub.last_used_at ? `Last pushed ${new Date(sub.last_used_at).toLocaleString()}` : "Ready to receive alerts"}</small>
+                </span>
+                <button
+                  type="button"
+                  className="secondary"
+                  title="Remove device"
+                  onClick={() => removeSub.mutate(sub.id)}
+                >
+                  <Trash2 size={14} /> Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="notif-box">
+        <h3><Bell size={16} /> ntfy Phone &amp; Watch Relay</h3>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={form.ntfy_enabled}
+            onChange={(e) => {
+              setSavedFlag(false);
+              setForm({ ...form, ntfy_enabled: e.target.checked });
+            }}
+          />
+          <span>
+            <b>Enable ntfy push relay</b>
+            <small>Delivers to Android, iPhone, Wear OS, Galaxy Watch &amp; Apple Watch even from local HTTP</small>
+          </span>
+        </label>
+
+        {form.ntfy_enabled && (
+          <>
+            <label>
+              ntfy server URL
+              <input
+                value={form.ntfy_server_url}
+                onChange={(e) => {
+                  setSavedFlag(false);
+                  setForm({ ...form, ntfy_server_url: e.target.value });
+                }}
+                placeholder="https://ntfy.sh"
+              />
+            </label>
+            <label>
+              Private topic (keep this secret)
+              <div className="notif-row">
+                <input
+                  style={{ flex: 1, minWidth: 160 }}
+                  value={form.ntfy_topic}
+                  onChange={(e) => {
+                    setSavedFlag(false);
+                    setForm({ ...form, ntfy_topic: e.target.value });
+                  }}
+                  placeholder="medimate-xxxxxxxxxxxx"
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setSavedFlag(false);
+                    setForm({ ...form, ntfy_topic: randomNtfyTopic() });
+                  }}
+                >
+                  <RefreshCw size={14} /> Generate
+                </button>
+              </div>
+            </label>
+            <label>
+              Access token (optional)
+              <div className="notif-row">
+                <input
+                  type="password"
+                  style={{ flex: 1, minWidth: 160 }}
+                  value={form.ntfy_token}
+                  onChange={(e) => {
+                    setClearToken(false);
+                    setSavedFlag(false);
+                    setForm({ ...form, ntfy_token: e.target.value });
+                  }}
+                  placeholder={prefs.data?.has_ntfy_token && !clearToken ? "Saved (enter new token to replace)" : "Optional bearer token"}
+                />
+                {prefs.data?.has_ntfy_token && !clearToken && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      setClearToken(true);
+                      setSavedFlag(false);
+                    }}
+                  >
+                    Clear token
+                  </button>
+                )}
+              </div>
+            </label>
+            <label>
+              Public/LAN App URL (for watch Taken/Skip buttons)
+              <input
+                value={form.public_base_url}
+                onChange={(e) => {
+                  setSavedFlag(false);
+                  setForm({ ...form, public_base_url: e.target.value });
+                }}
+                placeholder="https://your-medimate-url (optional)"
+              />
+            </label>
+            <ol className="notif-steps">
+              <li>Install the free <b>ntfy</b> app on Android or iPhone and subscribe to your private topic above.</li>
+              <li>Enable notification mirroring for <b>ntfy</b> in your Wear OS, Galaxy Wearable, or Apple Watch app.</li>
+              <li>Leave Public/LAN App URL blank on localhost-only PC setups, or set your HTTPS/LAN URL so watch <b>Mark Taken / Skip</b> buttons confirm doses remotely.</li>
+            </ol>
+          </>
+        )}
+      </div>
+
+      <div className="save-row" style={{ flexWrap: "wrap" }}>
+        <button
+          className="primary"
+          onClick={() => {
+            setTestNotice("");
+            savePrefs.mutate();
+          }}
+          disabled={savePrefs.isPending || prefs.isLoading}
+        >
+          Save notification settings
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          style={{ marginTop: 14 }}
+          onClick={() => {
+            setTestNotice("");
+            sendTest.mutate();
+          }}
+          disabled={sendTest.isPending || prefs.isLoading}
+        >
+          <Send size={14} /> {sendTest.isPending ? "Sending…" : "Send test alert"}
+        </button>
+        {savedFlag && !savePrefs.isPending && (
+          <span className="saved"><Check size={16} /> Notification settings saved.</span>
+        )}
+        {testNotice && !sendTest.isPending && (
+          <span className="saved"><Check size={16} /> {testNotice}</span>
+        )}
+      </div>
+      {(savePrefs.isError || sendTest.isError) && (
+        <ErrorBox error={savePrefs.error || sendTest.error} />
+      )}
+
+      {Array.isArray(history.data) && history.data.length > 0 && (
+        <div className="notif-box">
+          <h3>Recent notification log</h3>
+          <div className="delivery-list">
+            {history.data.slice(0, 6).map((item: Any) => (
+              <div className="delivery-row" key={item.id}>
+                <span>
+                  <b>{item.title}</b>
+                  <small>
+                    {item.channel || "push"} · {item.status} · {new Date(item.sent_at).toLocaleString()}
+                    {item.detail ? ` (${item.detail})` : ""}
+                  </small>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </article>
+  );
+}
+
 function SettingsPage() {
   const qc = useQueryClient(),
     consent = q("consent", "/api/consent");
@@ -2505,7 +3139,7 @@ function SettingsPage() {
     <>
       <PageHead
         title="Settings"
-        description="Decide what personal information the AI assistant may use."
+        description="Manage AI data sharing and phone or smartwatch notifications."
       />
       <section className="settings-grid">
         <article className="card">
@@ -2564,6 +3198,7 @@ function SettingsPage() {
           {save.isError && <ErrorBox error={save.error} />}
           <p className="fine">You can change this at any time.</p>
         </article>
+        <NotificationSettingsCard />
       </section>
     </>
   );
