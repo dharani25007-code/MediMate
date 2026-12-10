@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">MediMate</string>
+    <string name="default_server_url">https://medimate-8w61.onrender.com</string>
+</resources>
