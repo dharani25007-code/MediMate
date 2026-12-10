@@ -256,7 +256,7 @@ Interactive OpenAPI docs are served by FastAPI at **http://127.0.0.1:8000/docs**
 ## Testing
 
 ```bash
-# Backend: pytest (54 tests)
+# Backend: pytest (55 tests)
 # Linux/macOS:
 PYTHONPATH=backend .venv/bin/pytest -q backend/tests
 # Windows (PowerShell):
@@ -308,7 +308,7 @@ MediMate/
 │   │   ├── main.py                 # FastAPI app: models, validation, auth, routes
 │   │   ├── notifications.py        # VAPID Web Push, ntfy relay, signed dose actions, scheduler
 │   │   └── assistant_retrieval.py  # Direct answers from records + document excerpts
-│   ├── alembic/                    # Database migrations (0001–0003)
+│   ├── alembic/                    # Database migrations (0001–0004)
 │   ├── tests/                      # pytest suite
 │   ├── requirements.txt
 │   ├── Dockerfile
