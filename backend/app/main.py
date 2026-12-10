@@ -5,6 +5,7 @@ for a local single-user presentation; set DATABASE_URL to PostgreSQL in hosting.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import base64
@@ -12,9 +13,11 @@ import json
 import os
 import re
 import shutil
+import sys
 import time as sleep_time
 import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
@@ -60,7 +63,7 @@ def stable_database_url(value: str) -> str:
         if not path.is_absolute():
             path = BACKEND_DIR / path
         path.parent.mkdir(parents=True, exist_ok=True)
-        url = url.set(database=str(path.resolve()))
+        url = url.set(database=path.resolve().as_posix())
     return url.render_as_string(hide_password=False)
 
 DATABASE_URL = stable_database_url(os.getenv("DATABASE_URL", "sqlite:///./data/medimate.db"))
@@ -158,6 +161,42 @@ class KnowledgeDocument(Owned):
     __tablename__ = "knowledge_documents"; title: Mapped[str] = mapped_column(String(220)); content: Mapped[str] = mapped_column(Text); kind: Mapped[str] = mapped_column(String(16)); checksum: Mapped[str] = mapped_column(String(64))
 class ConsentPreference(Owned):
     __tablename__ = "consent_preferences"; personal_context: Mapped[bool] = mapped_column(Boolean, default=False); categories: Mapped[str] = mapped_column(Text, default="medications,allergies,conditions,schedule,doses,knowledge")
+class NotificationPreference(Owned):
+    __tablename__ = "notification_preferences"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    due_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
+    overdue_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
+    missed_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
+    low_stock_reminders: Mapped[bool] = mapped_column(Boolean, default=True)
+    lead_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    quiet_hours_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    quiet_start: Mapped[str] = mapped_column(String(5), default="22:00")
+    quiet_end: Mapped[str] = mapped_column(String(5), default="07:00")
+    ntfy_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    ntfy_server_url: Mapped[str] = mapped_column(String(255), default="https://ntfy.sh")
+    ntfy_topic: Mapped[str] = mapped_column(String(80), default="")
+    ntfy_token: Mapped[str] = mapped_column(String(255), default="")
+    public_base_url: Mapped[str] = mapped_column(String(255), default="")
+class PushSubscription(Owned):
+    __tablename__ = "push_subscriptions"
+    endpoint: Mapped[str] = mapped_column(String(600), unique=True, index=True)
+    p256dh: Mapped[str] = mapped_column(String(255))
+    auth: Mapped[str] = mapped_column(String(120))
+    device_label: Mapped[str] = mapped_column(String(120), default="Phone or browser")
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+class NotificationDelivery(Owned):
+    __tablename__ = "notification_deliveries"
+    kind: Mapped[str] = mapped_column(String(24))
+    target_type: Mapped[str] = mapped_column(String(24))
+    target_id: Mapped[int] = mapped_column(Integer, default=0)
+    dedupe_key: Mapped[str] = mapped_column(String(160), unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(500))
+    channel: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(24), default="sent")
+    detail: Mapped[str] = mapped_column(String(300), default="")
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=NOW, index=True)
 
 class RegisterIn(BaseModel):
     email: str = Field(min_length=3,max_length=255); password: str = Field(min_length=8, max_length=128); full_name: str = Field(default="", max_length=120)
@@ -405,11 +444,37 @@ def reconcile_schedule(s:Session,schedule:MedicationSchedule,user:User,days=45,r
                 # Another request may have extended this same schedule.
                 if not s.scalar(select(DoseEvent).where(DoseEvent.schedule_id==schedule.id,DoseEvent.scheduled_at==at)):raise
 
-app=FastAPI(title="MediMate AI Web API",version="1.0.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    startup()
+    poll_seconds = max(10, int(os.getenv("REMINDER_POLL_SECONDS", "30")))
+    stop_event = asyncio.Event()
+    async def _reminder_worker():
+        from app import notifications
+        while not stop_event.is_set():
+            try:
+                await asyncio.to_thread(notifications.dispatch_all_users, sys.modules[__name__])
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=poll_seconds)
+            except asyncio.TimeoutError:
+                pass
+    task = asyncio.create_task(_reminder_worker())
+    try:
+        yield
+    finally:
+        stop_event.set()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+app=FastAPI(title="MediMate AI Web API",version="1.0.0",lifespan=lifespan)
 # Keep the development client usable when Vite is started on an alternate port.
 # Production deployments should set the explicit CORS_ORIGINS environment value.
 app.add_middleware(CORSMiddleware,allow_origins=os.getenv("CORS_ORIGINS","http://localhost:5174").split(","),allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
-@app.on_event("startup")
 def startup():
     (BACKEND_DIR / "data").mkdir(exist_ok=True); UPLOAD_DIR.mkdir(parents=True,exist_ok=True); Base.metadata.create_all(engine)
     ensure_phase1_sqlite_columns(engine)
@@ -905,14 +970,84 @@ def chat(data:ChatIn,user:UserDep,s:DB):
     s.add(msg);c.updated_at=NOW();s.commit()
     return {"conversation":payload(c),"message":payload(msg),"used_personal_context":used_personal}
 
+from app import notifications as _notif
+
+@app.get("/api/notifications/preferences")
+def get_notification_preferences(user:UserDep,s:DB):
+    return _notif.serialize_prefs(sys.modules[__name__],s,user)
+
+@app.put("/api/notifications/preferences")
+def put_notification_preferences(data:_notif.NotificationPrefsIn,user:UserDep,s:DB):
+    if data.ntfy_enabled and not data.ntfy_topic:
+        raise HTTPException(422,"Enter an ntfy topic name before enabling ntfy alerts")
+    prefs=s.scalar(select(NotificationPreference).where(NotificationPreference.user_id==user.id)) or NotificationPreference(user_id=user.id)
+    for field in ("enabled","due_reminders","overdue_reminders","missed_reminders","low_stock_reminders","lead_minutes","quiet_hours_enabled","quiet_start","quiet_end","ntfy_enabled","ntfy_server_url","ntfy_topic","public_base_url"):
+        setattr(prefs,field,getattr(data,field))
+    if data.ntfy_token is not None:
+        prefs.ntfy_token=data.ntfy_token.strip()
+    s.add(prefs);s.commit()
+    return _notif.serialize_prefs(sys.modules[__name__],s,user)
+
+@app.post("/api/notifications/subscriptions")
+def subscribe_push(data:_notif.PushSubscriptionIn,user:UserDep,s:DB):
+    sub=s.scalar(select(PushSubscription).where(PushSubscription.endpoint==data.endpoint))
+    if sub:
+        sub.user_id=user.id;sub.p256dh=data.keys["p256dh"];sub.auth=data.keys["auth"];sub.device_label=data.device_label or sub.device_label
+    else:
+        sub=PushSubscription(user_id=user.id,endpoint=data.endpoint,p256dh=data.keys["p256dh"],auth=data.keys["auth"],device_label=data.device_label or "Phone or browser")
+        s.add(sub)
+    s.commit();s.refresh(sub)
+    return {"id":sub.id,"endpoint":sub.endpoint,"device_label":sub.device_label}
+
+@app.post("/api/notifications/unsubscribe")
+def unsubscribe_push(data:_notif.PushUnsubscribeIn,user:UserDep,s:DB):
+    sub=s.scalar(select(PushSubscription).where(PushSubscription.user_id==user.id,PushSubscription.endpoint==data.endpoint.strip()))
+    if sub:
+        s.delete(sub);s.commit()
+    return {"ok":True}
+
+@app.delete("/api/notifications/subscriptions/{subscription_id}")
+def delete_push_subscription(subscription_id:int,user:UserDep,s:DB):
+    s.delete(owned(s,PushSubscription,subscription_id,user));s.commit();return {"ok":True}
+
+@app.post("/api/notifications/test")
+def test_notification(user:UserDep,s:DB):
+    return _notif.send_test_notification(sys.modules[__name__],s,user)
+
+@app.get("/api/notifications/history")
+def notification_history(user:UserDep,s:DB):
+    rows=s.scalars(select(NotificationDelivery).where(NotificationDelivery.user_id==user.id).order_by(NotificationDelivery.sent_at.desc(),NotificationDelivery.id.desc()).limit(25)).all()
+    return [payload(x) for x in rows]
+
+@app.post("/api/notifications/dose-action")
+def notification_dose_action(s:DB,token:str|None=None,body:_notif.DoseActionIn|None=None):
+    raw_token=(token or (body.token if body else "")).strip()
+    if not raw_token:
+        raise HTTPException(422,"Notification action token is required")
+    user_id,dose_id,action=_notif.verify_dose_action_token(sys.modules[__name__],raw_token)
+    user=s.get(User,user_id)
+    if not user:
+        raise HTTPException(401,"Invalid notification user")
+    updated=mark_dose(dose_id,DoseStatusIn(status=action,note="Confirmed from notification"),user,s)
+    zone=tz_for(s,user);local_day=NOW().astimezone(zone).date()
+    badge_count=_notif._badge_count_for_day(sys.modules[__name__],s,user,local_day,zone)
+    return {"ok":True,"dose":updated,"badge_count":badge_count}
+
 # When the Vite production bundle is present, FastAPI can serve the complete
 # browser application from the same origin as the API. Development can still
 # use Vite's server normally.
 web_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if web_dist.exists():
+    web_dist_resolved = web_dist.resolve()
     app.mount("/assets", StaticFiles(directory=web_dist/"assets"), name="assets")
     @app.get("/{path:path}",include_in_schema=False)
     def frontend_page(path:str):
         if path.startswith("api/"):raise HTTPException(404,"Endpoint not found")
+        if path:
+            candidate=(web_dist_resolved/path).resolve()
+            if candidate.is_relative_to(web_dist_resolved) and candidate.is_file():
+                headers={"Cache-Control":"no-cache"} if path=="sw.js" else None
+                media_type="application/manifest+json" if path.endswith(".webmanifest") else None
+                return FileResponse(candidate,media_type=media_type,headers=headers)
         return FileResponse(web_dist/"index.html")
 
