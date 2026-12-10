@@ -132,6 +132,7 @@ class Medication(Owned):
     strength: Mapped[str] = mapped_column(String(80)); dosage_form: Mapped[str] = mapped_column(String(80), default="Tablet")
     route: Mapped[str] = mapped_column(String(80), default="Oral"); dose_quantity: Mapped[float] = mapped_column(Float)
     dose_unit: Mapped[str] = mapped_column(String(60), default="tablet"); frequency: Mapped[str] = mapped_column(String(160), default="")
+    meal_timing: Mapped[str] = mapped_column(String(40), default="")
     instructions: Mapped[str] = mapped_column(Text, default=""); start_date: Mapped[date] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date); status: Mapped[str] = mapped_column(String(24), default="active", index=True)
     prescriber: Mapped[str] = mapped_column(String(180), default=""); low_stock_threshold: Mapped[float | None] = mapped_column(Float)
@@ -235,7 +236,7 @@ class NamedIn(BaseModel):
             raise ValueError("Name cannot be blank")
         return value
 class MedicationIn(BaseModel):
-    name: str = Field(min_length=1,max_length=180); generic_name: str=""; strength: str=Field(min_length=1,max_length=80); dosage_form: str="Tablet"; route: str="Oral"; dose_quantity: float=Field(gt=0,allow_inf_nan=False); dose_unit: str="tablet"; frequency: str=""; instructions: str=""; start_date: date; end_date: date|None=None; status: Literal["active","paused","completed","discontinued"]="active"; prescriber: str=""; low_stock_threshold: float|None=Field(default=None,ge=0)
+    name: str = Field(min_length=1,max_length=180); generic_name: str=""; strength: str=Field(min_length=1,max_length=80); dosage_form: str="Tablet"; route: str="Oral"; dose_quantity: float=Field(gt=0,allow_inf_nan=False); dose_unit: str="tablet"; frequency: str=""; meal_timing: str=Field(default="",max_length=40); instructions: str=""; start_date: date; end_date: date|None=None; status: Literal["active","paused","completed","discontinued"]="active"; prescriber: str=""; low_stock_threshold: float|None=Field(default=None,ge=0)
     @field_validator("end_date")
     @classmethod
     def valid_end(cls,v,info):
@@ -311,11 +312,11 @@ PRESCRIPTION_EXTRACTION_SCHEMA = {
                     "name": {"type": "string"}, "generic_name": {"type": "string"},
                     "strength": {"type": "string"}, "dosage_form": {"type": "string"},
                     "route": {"type": "string"}, "dose_quantity": {"type": "string"},
-                    "dose_unit": {"type": "string"}, "frequency": {"type": "string"},
+                    "dose_unit": {"type": "string"}, "frequency": {"type": "string"}, "meal_timing": {"type": "string"},
                     "instructions": {"type": "string"}, "timing": {"type": "string"}, "duration": {"type": "string"}, "start_date": {"type": "string"}, "end_date": {"type": "string"}, "source_text": {"type": "string"}, "confidence": {"type": "string"},
                     "uncertainty": {"type": "string"},
                 },
-                "required": ["name", "generic_name", "strength", "dosage_form", "route", "dose_quantity", "dose_unit", "frequency", "instructions", "timing", "duration", "start_date", "end_date", "source_text", "confidence", "uncertainty"],
+                "required": ["name", "generic_name", "strength", "dosage_form", "route", "dose_quantity", "dose_unit", "frequency", "meal_timing", "instructions", "timing", "duration", "start_date", "end_date", "source_text", "confidence", "uncertainty"],
             },
         },
         "warnings": {"type": "array", "items": {"type": "string"}},
@@ -412,41 +413,55 @@ def reconcile_dose_lifecycle(s: Session, user: User, now: datetime | None = None
     )
 
 def ensure_phase1_sqlite_columns(db_engine) -> None:
-    """Apply safe additive compatibility changes for existing SQLite installs."""
-    if not db_engine.dialect.name == "sqlite":
-        return
+    """Apply safe additive compatibility changes for existing SQLite and Postgres installs."""
     inspector = inspect(db_engine)
-    if "stock_transactions" not in inspector.get_table_names():
-        return
-    columns = {column["name"] for column in inspector.get_columns("stock_transactions")}
+    tables = set(inspector.get_table_names())
     with db_engine.begin() as connection:
-        if "unit" not in columns:
-            connection.exec_driver_sql("ALTER TABLE stock_transactions ADD COLUMN unit VARCHAR(60) NOT NULL DEFAULT ''")
-        if "dose_event_id" not in columns:
-            connection.exec_driver_sql("ALTER TABLE stock_transactions ADD COLUMN dose_event_id INTEGER")
-        connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_stock_transactions_dose_event_id ON stock_transactions (dose_event_id)")
+        if db_engine.dialect.name == "sqlite" and "stock_transactions" in tables:
+            columns = {column["name"] for column in inspector.get_columns("stock_transactions")}
+            if "unit" not in columns:
+                connection.exec_driver_sql("ALTER TABLE stock_transactions ADD COLUMN unit VARCHAR(60) NOT NULL DEFAULT ''")
+            if "dose_event_id" not in columns:
+                connection.exec_driver_sql("ALTER TABLE stock_transactions ADD COLUMN dose_event_id INTEGER")
+            connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_stock_transactions_dose_event_id ON stock_transactions (dose_event_id)")
+        if "medications" in tables:
+            med_columns = {column["name"] for column in inspector.get_columns("medications")}
+            if "meal_timing" not in med_columns:
+                connection.exec_driver_sql("ALTER TABLE medications ADD COLUMN meal_timing VARCHAR(40) NOT NULL DEFAULT ''")
 def schedule_dates(schedule:MedicationSchedule, start:date, end:date):
     days=set(int(x) for x in schedule.weekday_values.split(",") if x) if schedule.weekday_values else set()
     while start<=end:
         if start>=schedule.start_date and (not schedule.end_date or start<=schedule.end_date) and (schedule.recurrence=="daily" or schedule.recurrence=="one_time" and start==schedule.start_date or schedule.recurrence=="weekdays" and start.weekday() in days): yield start
         start+=timedelta(days=1)
-def reconcile_schedule(s:Session,schedule:MedicationSchedule,user:User,days=45,replace_future=True):
-    now=NOW()
+def reconcile_schedule(s:Session,schedule:MedicationSchedule,user:User,days=45,replace_future=True,med:Medication|None=None,zone:ZoneInfo|None=None,existing_times:set[datetime]|None=None,now:datetime|None=None):
+    now=now or NOW()
     if replace_future:s.query(DoseEvent).filter(DoseEvent.schedule_id==schedule.id,DoseEvent.user_id==user.id,DoseEvent.scheduled_at>now,((DoseEvent.status=="upcoming") | (DoseEvent.status.in_(("overdue","missed")) & (DoseEvent.recorded_at.is_(None))))).delete(synchronize_session="fetch")
-    med=owned(s,Medication,schedule.medication_id,user)
+    med=med or owned(s,Medication,schedule.medication_id,user)
     if not schedule.active or med.status!="active":return
-    local_now=now.astimezone(tz_for(s,user)).date(); finish=min(schedule.end_date or (local_now+timedelta(days=days)),med.end_date or (local_now+timedelta(days=days)),local_now+timedelta(days=days))
+    zone=zone or tz_for(s,user)
+    local_now=now.astimezone(zone).date(); start_day=max(local_now,schedule.start_date,med.start_date)
+    finish=min(schedule.end_date or (local_now+timedelta(days=days)),med.end_date or (local_now+timedelta(days=days)),local_now+timedelta(days=days))
+    if start_day>finish:return
     h,m=map(int,schedule.local_time.split(":"))
-    for day in schedule_dates(schedule,max(local_now,schedule.start_date,med.start_date),finish):
+    window_start=datetime.combine(start_day,time.min,zone).astimezone(UTC)-timedelta(days=1)
+    if existing_times is None:
+        existing_times={(dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)) for dt in s.scalars(select(DoseEvent.scheduled_at).where(DoseEvent.schedule_id==schedule.id,DoseEvent.scheduled_at>=window_start)).all()}
+    to_add=[]
+    for day in schedule_dates(schedule,start_day,finish):
         # Ambiguous fall-back wall times use the earlier UTC occurrence; nonexistent times move forward by zone conversion.
-        at=resolve_local_datetime(day,time(h,m),tz_for(s,user))
-        if not s.scalar(select(DoseEvent).where(DoseEvent.schedule_id==schedule.id,DoseEvent.scheduled_at==at)):
-            try:
+        at=resolve_local_datetime(day,time(h,m),zone)
+        if at not in existing_times:
+            existing_times.add(at)
+            to_add.append(DoseEvent(user_id=user.id,medication_id=schedule.medication_id,schedule_id=schedule.id,scheduled_at=at))
+    if not to_add:return
+    try:
+        with s.begin_nested():
+            s.add_all(to_add);s.flush()
+    except IntegrityError:
+        for ev in to_add:
+            if not s.scalar(select(DoseEvent).where(DoseEvent.schedule_id==schedule.id,DoseEvent.scheduled_at==ev.scheduled_at)):
                 with s.begin_nested():
-                    s.add(DoseEvent(user_id=user.id,medication_id=schedule.medication_id,schedule_id=schedule.id,scheduled_at=at));s.flush()
-            except IntegrityError:
-                # Another request may have extended this same schedule.
-                if not s.scalar(select(DoseEvent).where(DoseEvent.schedule_id==schedule.id,DoseEvent.scheduled_at==at)):raise
+                    s.add(DoseEvent(user_id=ev.user_id,medication_id=ev.medication_id,schedule_id=ev.schedule_id,scheduled_at=ev.scheduled_at));s.flush()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -569,10 +584,7 @@ def edit_med(med_id:int,data:MedicationIn,user:UserDep,s:DB):
     s.flush()
     for sch in s.scalars(select(MedicationSchedule).where(MedicationSchedule.user_id==user.id,MedicationSchedule.medication_id==med_id)).all():reconcile_schedule(s,sch,user)
     s.commit();return payload(x)
-@app.get("/api/medications/{med_id}/stock")
-def stock(med_id:int,user:UserDep,s:DB):
-    med=owned(s,Medication,med_id,user)
-    tx=s.scalars(select(StockTransaction).where(StockTransaction.medication_id==med_id,StockTransaction.user_id==user.id).order_by(StockTransaction.id)).all()
+def _summarize_stock(med:Medication,tx:list[StockTransaction],include_transactions:bool=True)->dict:
     known=any(x.transaction_type in ("addition","inventory_count") for x in tx)
     # Rows written before the unit column existed have an empty unit; treat them as the medicine's unit.
     inconsistent=any(x.unit and x.unit.casefold()!=med.dose_unit.casefold() for x in tx)
@@ -583,7 +595,15 @@ def stock(med_id:int,user:UserDep,s:DB):
         if x.transaction_type in ("addition","adjustment","dose_reversal"): balance+=x.quantity
         elif x.transaction_type=="dose_deduction": balance-=x.quantity
     negative=balance<0
-    return {"balance":balance if known else None,"ledger_balance":balance,"known":known,"unit":med.dose_unit,"inconsistent":inconsistent,"negative":negative,"transactions":[payload(x) for x in reversed(tx)]}
+    result={"balance":balance if known else None,"ledger_balance":balance,"known":known,"unit":med.dose_unit,"inconsistent":inconsistent,"negative":negative}
+    if include_transactions:result["transactions"]=[payload(x) for x in reversed(tx)]
+    return result
+
+@app.get("/api/medications/{med_id}/stock")
+def stock(med_id:int,user:UserDep,s:DB):
+    med=owned(s,Medication,med_id,user)
+    tx=s.scalars(select(StockTransaction).where(StockTransaction.medication_id==med_id,StockTransaction.user_id==user.id).order_by(StockTransaction.id)).all()
+    return _summarize_stock(med,tx,include_transactions=True)
 @app.post("/api/medications/{med_id}/stock")
 def change_stock(med_id:int,data:StockIn,user:UserDep,s:DB):
     if data.transaction_type=="inventory_count":
@@ -615,16 +635,32 @@ def update_schedule(schedule_id:int,data:ScheduleIn,user:UserDep,s:DB):
 @app.delete("/api/schedules/{schedule_id}")
 def delete_schedule(schedule_id:int,user:UserDep,s:DB):
     x=owned(s,MedicationSchedule,schedule_id,user);x.active=False;reconcile_schedule(s,x,user);s.commit();return {"ok":True}
+def _reconcile_user_doses(user:User,s:DB,z:ZoneInfo,meds_by_id:dict[int,Medication],now:datetime|None=None)->None:
+    now=now or NOW()
+    active_schedules=s.scalars(select(MedicationSchedule).where(MedicationSchedule.user_id==user.id,MedicationSchedule.active==True)).all()
+    if active_schedules:
+        sch_ids=[sch.id for sch in active_schedules]
+        window_start=now-timedelta(days=1)
+        existing_by_sch:dict[int,set[datetime]]=defaultdict(set)
+        for sch_id,dt in s.execute(select(DoseEvent.schedule_id,DoseEvent.scheduled_at).where(DoseEvent.user_id==user.id,DoseEvent.schedule_id.in_(sch_ids),DoseEvent.scheduled_at>=window_start)).all():
+            if sch_id is not None:
+                existing_by_sch[sch_id].add(dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC))
+        for sch in active_schedules:
+            reconcile_schedule(s,sch,user,replace_future=False,med=meds_by_id.get(sch.medication_id),zone=z,existing_times=existing_by_sch[sch.id],now=now)
+    reconcile_dose_lifecycle(s,user,now)
+    s.commit()
+
 @app.get("/api/doses")
 def doses(user:UserDep,s:DB,day:date|None=None):
-    for sch in s.scalars(select(MedicationSchedule).where(MedicationSchedule.user_id==user.id,MedicationSchedule.active==True)).all():reconcile_schedule(s,sch,user,replace_future=False)
-    reconcile_dose_lifecycle(s,user)
-    s.commit()
-    z=tz_for(s,user);day=day or NOW().astimezone(z).date();a=datetime.combine(day,time.min,z).astimezone(UTC);b=datetime.combine(day+timedelta(days=1),time.min,z).astimezone(UTC); ev=s.scalars(select(DoseEvent).where(DoseEvent.user_id==user.id,DoseEvent.scheduled_at>=a,DoseEvent.scheduled_at<b).order_by(DoseEvent.scheduled_at)).all();
+    z=tz_for(s,user)
+    meds_by_id={m.id:m for m in s.scalars(select(Medication).where(Medication.user_id==user.id)).all()}
+    _reconcile_user_doses(user,s,z,meds_by_id)
+    day=day or NOW().astimezone(z).date();a=datetime.combine(day,time.min,z).astimezone(UTC);b=datetime.combine(day+timedelta(days=1),time.min,z).astimezone(UTC); ev=s.scalars(select(DoseEvent).where(DoseEvent.user_id==user.id,DoseEvent.scheduled_at>=a,DoseEvent.scheduled_at<b).order_by(DoseEvent.scheduled_at)).all();
     result=[]
     for e in ev:
+        med=meds_by_id.get(e.medication_id) or owned(s,Medication,e.medication_id,user)
         stamp=e.scheduled_at.replace(tzinfo=UTC) if e.scheduled_at.tzinfo is None else e.scheduled_at
-        result.append({**payload(e),"scheduled_at_local":stamp.astimezone(z).isoformat(),"profile_timezone":z.key,"medication":payload(owned(s,Medication,e.medication_id,user))})
+        result.append({**payload(e),"scheduled_at_local":stamp.astimezone(z).isoformat(),"profile_timezone":z.key,"medication":payload(med)})
     return result
 @app.post("/api/doses/{dose_id}/status")
 def mark_dose(dose_id:int,data:DoseStatusIn,user:UserDep,s:DB):
@@ -646,10 +682,15 @@ def mark_dose(dose_id:int,data:DoseStatusIn,user:UserDep,s:DB):
 @app.get("/api/dashboard")
 def dashboard(user:UserDep,s:DB):
     z=tz_for(s,user);day=NOW().astimezone(z).date(); events=doses(user,s,day); meds=s.scalars(select(Medication).where(Medication.user_id==user.id,Medication.status=="active")).all()
+    tracked_ids=[med.id for med in meds if med.low_stock_threshold is not None]
+    tx_by_med:dict[int,list[StockTransaction]]=defaultdict(list)
+    if tracked_ids:
+        for row in s.scalars(select(StockTransaction).where(StockTransaction.user_id==user.id,StockTransaction.medication_id.in_(tracked_ids)).order_by(StockTransaction.id)).all():
+            tx_by_med[row.medication_id].append(row)
     stocks=[];stock_unknown=[]
     for med in meds:
         if med.low_stock_threshold is not None:
-            summary=stock(med.id,user,s)
+            summary=_summarize_stock(med,tx_by_med[med.id],include_transactions=False)
             if summary["known"] and not summary["inconsistent"] and summary["balance"]<=med.low_stock_threshold:stocks.append({"medication":payload(med),"balance":summary["balance"]})
             elif not summary["known"] or summary["inconsistent"]:stock_unknown.append({"medication":payload(med),"reason":"Inconsistent inventory" if summary["inconsistent"] else "Unknown inventory"})
     counts={status:sum(e["status"]==status for e in events) for status in ("taken","upcoming","overdue","missed","skipped")}
@@ -751,6 +792,7 @@ def extract_prescription(prescription_id:int,user:UserDep,s:DB):
         prompt=("Read this prescription image and transcribe only medicine details that are clearly legible. "
                 "Do not guess, complete, normalize, diagnose, recommend treatment, or infer a schedule. "
                 "Transcribe timing and duration as written, without converting them to clock times or dates. "
+                "Transcribe meal or food timing in meal_timing when written (for example Before food, After food, With food, Empty stomach, or At bedtime), otherwise empty string. "
                 "Return start_date and end_date only when explicit ISO YYYY-MM-DD dates appear in the image, otherwise empty strings. "
                 "Include brief relevant source_text for each medicine when legible. "
                 "Use empty strings for unreadable values, mark confidence as high, medium, or low, "
@@ -773,7 +815,7 @@ def extract_prescription(prescription_id:int,user:UserDep,s:DB):
         raise gemini_http_error(exc,"Prescription extraction")
     raw_items=result.get("items",[])
     if not isinstance(raw_items,list):raise HTTPException(502,"Gemini returned an invalid extraction. No medicine records were created.")
-    fields=("name","generic_name","strength","dosage_form","route","dose_unit","frequency","instructions","timing","duration","source_text","confidence","uncertainty")
+    fields=("name","generic_name","strength","dosage_form","route","dose_unit","frequency","meal_timing","instructions","timing","duration","source_text","confidence","uncertainty")
     items=[]
     for raw in raw_items[:20]:
         if not isinstance(raw,dict):continue
