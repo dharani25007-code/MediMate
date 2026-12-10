@@ -352,8 +352,8 @@ def current_user(request:Request, credentials: Annotated[HTTPAuthorizationCreden
     if not user: raise HTTPException(401,"Invalid session")
     return user
 UserDep=Annotated[User,Depends(current_user)]
-def token(user:User):
-    body=b64(json.dumps({"sub":str(user.id),"nonce":uuid.uuid4().hex,"exp":(datetime.now(UTC)+timedelta(hours=12)).timestamp()},separators=(",",":")).encode()).decode()
+def token(user:User, hours:int=12):
+    body=b64(json.dumps({"sub":str(user.id),"nonce":uuid.uuid4().hex,"exp":(datetime.now(UTC)+timedelta(hours=hours)).timestamp()},separators=(",",":")).encode()).decode()
     return body+"."+b64(hmac.new(JWT_SECRET.encode(),body.encode(),hashlib.sha256).digest()).decode()
 def session_response(response:Response,user:User):
     value=token(user)
@@ -533,10 +533,19 @@ def demo(response:Response,s:DB):
 @app.post("/api/auth/logout")
 def logout(request:Request,response:Response,s:DB):
     raw=request.cookies.get("medimate_session")
-    if raw:
-        digest=hashlib.sha256(raw.encode()).hexdigest()
-        if not s.get(RevokedSession,digest):s.add(RevokedSession(digest=digest));s.commit()
+    auth=request.headers.get("authorization","")
+    candidates=[raw] if raw else []
+    if auth.lower().startswith("bearer "):
+        candidates.append(auth.split(" ",1)[1].strip())
+    for tok in candidates:
+        if tok:
+            digest=hashlib.sha256(tok.encode()).hexdigest()
+            if not s.get(RevokedSession,digest):s.add(RevokedSession(digest=digest))
+    if candidates:s.commit()
     response.delete_cookie("medimate_session",path="/");return {"ok":True}
+@app.post("/api/auth/mobile-session")
+def mobile_session(user:UserDep):
+    return {"token":token(user,hours=24*30),"expires_in_hours":24*30}
 @app.get("/api/auth/me")
 def me(user:UserDep):return {"id":user.id,"email":user.email,"full_name":user.profile.full_name,"is_demo":user.profile.is_demo}
 
@@ -1088,8 +1097,8 @@ if web_dist.exists():
         if path:
             candidate=(web_dist_resolved/path).resolve()
             if candidate.is_relative_to(web_dist_resolved) and candidate.is_file():
-                headers={"Cache-Control":"no-cache"} if path=="sw.js" else None
-                media_type="application/manifest+json" if path.endswith(".webmanifest") else None
-                return FileResponse(candidate,media_type=media_type,headers=headers)
+                headers={"Cache-Control":"no-cache"} if path in ("sw.js","medimate.apk") else None
+                media_type="application/manifest+json" if path.endswith(".webmanifest") else ("application/vnd.android.package-archive" if path.endswith(".apk") else None)
+                return FileResponse(candidate,media_type=media_type,headers=headers,filename="MediMate.apk" if path.endswith(".apk") else None)
         return FileResponse(web_dist/"index.html")
 
