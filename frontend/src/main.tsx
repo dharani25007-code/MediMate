@@ -355,7 +355,6 @@ function Auth() {
 const navItems = [
   ["/", "Dashboard", LayoutDashboard],
   ["/medications", "Medicines", Pill],
-  ["/schedule", "Today’s schedule", CalendarClock],
   ["/stock", "Stock", PackagePlus],
   ["/scan", "Prescription scan", FileScan],
   ["/assistant", "AI assistant", Bot],
@@ -455,7 +454,7 @@ function Shell() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/medications" element={<Medications />} />
-          <Route path="/schedule" element={<Schedule />} />
+          <Route path="/schedule" element={<Navigate to="/" replace />} />
           <Route path="/stock" element={<Stock />} />
           <Route path="/scan" element={<Scanner />} />
           <Route path="/assistant" element={<Assistant />} />
@@ -493,9 +492,22 @@ function greeting() {
   return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 function Dashboard() {
+  const qc = useQueryClient();
   const d = q("dashboard", "/api/dashboard");
   const me = q("me", "/api/auth/me");
   const firstName = (me.data?.full_name || "").trim().split(/\s+/)[0];
+  const setStatus = useMutation({
+    mutationFn: ({ id, status }: { id: number; status: string }) =>
+      api(`/api/doses/${id}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["doses"] });
+      void qc.invalidateQueries({ predicate: (item) => String(item.queryKey[0]).startsWith("stock") });
+    },
+  });
   useEffect(() => {
     if (d.data) syncAppBadge((d.data.overdue || 0) + (d.data.missed || 0));
   }, [d.data]);
@@ -512,7 +524,7 @@ function Dashboard() {
     <>
       <PageHead
         title={`${greeting()}${firstName ? ", " + firstName : ""}`}
-        description="Here is a clear view of your medication day."
+        description="Your daily overview, Today’s schedule, dose confirmation, and saved schedules in one place."
       >
         <div className="quick">
           <NavLink to="/medications">
@@ -520,6 +532,9 @@ function Dashboard() {
           </NavLink>
           <NavLink to="/scan">
             <FileScan /> Scan prescription
+          </NavLink>
+          <NavLink to="/settings">
+            <Bell /> Alert settings
           </NavLink>
         </div>
       </PageHead>
@@ -552,7 +567,27 @@ function Dashboard() {
           icon={<AlertTriangle />}
         />
       </section>
-      <section className="grid-two">
+      <section className="card timeline">
+        <div className="card-title">
+          <h2>Today’s schedule</h2>
+          <span className="muted">
+            {total ? `${x.taken} of ${total} confirmed · Taken doses update stock` : "Daily plan"}
+          </span>
+        </div>
+        {x.events.length ? (
+          x.events.map((e: Any) => (
+            <DoseRow
+              key={e.id}
+              event={e}
+              onAction={(id, status) => setStatus.mutate({ id, status })}
+            />
+          ))
+        ) : (
+          <Empty text="No doses are scheduled for today. Add a schedule to see upcoming doses here." />
+        )}
+        {setStatus.isError && <ErrorBox error={setStatus.error} />}
+      </section>
+      <section className="grid-two lower">
         <article className="card progress">
           <div>
             <h2>Today’s progress</h2>
@@ -581,25 +616,7 @@ function Dashboard() {
               {x.taken} <small>taken</small>
             </strong>
           </div>
-          <NavLink className="text-action" to="/schedule">
-            View today’s timeline →
-          </NavLink>
         </article>
-        <article className="card">
-          <div className="card-title">
-            <h2>Today's medicines</h2>
-            <NavLink to="/schedule">Open schedule</NavLink>
-          </div>
-          {x.events.length ? (
-            x.events
-              .slice(0, 4)
-              .map((e: Any) => <DoseRow key={e.id} event={e} />)
-          ) : (
-            <Empty text="No doses are scheduled for today. Add a schedule to see upcoming doses here." />
-          )}
-        </article>
-      </section>
-      <section className="grid-two lower">
         <article className="card">
           <div className="card-title">
             <h2>Stock attention</h2>
@@ -624,18 +641,20 @@ function Dashboard() {
             <Empty text="No tracked medicine is low on stock." />
           )}
         </article>
-        <article className="card safety-callout">
-          <ShieldCheck />
-          <div>
-            <h2>Safety centre</h2>
-            <p>
-              Check your medicines against your allergies and look for
-              duplicates.
-            </p>
-            <NavLink to="/safety">Open safety centre →</NavLink>
-          </div>
-        </article>
       </section>
+      <ScheduleBuilder />
+      <ScheduleManager />
+      <article className="card safety-callout lower">
+        <ShieldCheck />
+        <div>
+          <h2>Safety centre</h2>
+          <p>
+            Check your medicines against your allergies and look for
+            duplicates.
+          </p>
+          <NavLink to="/safety">Open safety centre →</NavLink>
+        </div>
+      </article>
     </>
   );
 }
@@ -1007,58 +1026,6 @@ function MedicationModal({
   );
 }
 
-function Schedule() {
-  const qc = useQueryClient();
-  const d = q("doses", "/api/doses");
-  const setStatus = useMutation({
-    mutationFn: ({ id, status }: { id: number; status: string }) =>
-      api(`/api/doses/${id}/status`, {
-        method: "POST",
-        body: JSON.stringify({ status }),
-      }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["doses"] });
-      void qc.invalidateQueries({ queryKey: ["dashboard"] });
-      void qc.invalidateQueries({ predicate: (item) => String(item.queryKey[0]).startsWith("stock") });
-    },
-  });
-  return (
-    <>
-      <PageHead
-        title="Today’s schedule"
-        description="Mark each dose as taken, skipped or missed. Taken doses are deducted from your stock."
-      >
-        <div className="quick">
-          <NavLink to="/settings">
-            <Bell /> Alert settings
-          </NavLink>
-        </div>
-      </PageHead>
-      {d.isLoading ? (
-        <Loading />
-      ) : d.isError ? (
-        <ErrorBox error={d.error} retry={d.refetch} />
-      ) : (
-        <section className="card timeline">
-          {d.data.length ? (
-            d.data.map((e: Any) => (
-              <DoseRow
-                key={e.id}
-                event={e}
-                onAction={(id, status) => setStatus.mutate({ id, status })}
-              />
-            ))
-          ) : (
-            <Empty text="No doses are scheduled for today." />
-          )}
-          {setStatus.isError && <ErrorBox error={setStatus.error} />}
-        </section>
-      )}
-      <ScheduleBuilder />
-      <ScheduleManager />
-    </>
-  );
-}
 function ScheduleBuilder() {
   const qc = useQueryClient();
   const meds = q("medications", "/api/medications?status=active");
