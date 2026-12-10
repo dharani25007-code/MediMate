@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- White rounded squircle matching frontend/public/icon-512.png -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,24 L74,24 Q84,24 84,34 L84,74 Q84,84 74,84 L34,84 Q24,84 24,74 L24,34 Q24,24 34,24 Z" />
+    <!-- Mint status dot in upper-right corner -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M73,30 A5,5 0 1,1 72.99,30 Z" />
+    <!-- Deep teal rounded medical cross -->
+    <path
+        android:fillColor="#047276"
+        android:pathData="M48,36 Q48,34 50,34 L58,34 Q60,34 60,36 L60,48 L72,48 Q74,48 74,50 L74,58 Q74,60 72,60 L60,60 L60,72 Q60,74 58,74 L50,74 Q48,74 48,72 L48,60 L36,60 Q34,60 34,58 L34,50 Q34,48 36,48 L48,48 Z" />
+</vector>
