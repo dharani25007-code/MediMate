@@ -1753,3 +1753,30 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
+.app-dl-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #0f8b8d;
+  color: #fff;
+  padding: 9px 14px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 13px;
+}
+.app-install-strip {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f4fbfb;
+  border: 1px solid #d7ecee;
+  display: grid;
+  gap: 8px;
+}
+.app-install-strip p {
+  margin: 0;
+  font-size: 12px;
+  color: #486581;
+}
