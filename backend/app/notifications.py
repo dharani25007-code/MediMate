@@ -438,17 +438,11 @@ def evaluate_user_notifications(m: Any, s: Any, user: Any, now: datetime | None 
     if is_quiet_hours(prefs, local_now):
         return []
 
-    for sch in s.scalars(
-        select(m.MedicationSchedule).where(m.MedicationSchedule.user_id == user.id, m.MedicationSchedule.active == True)
-    ).all():
-        m.reconcile_schedule(s, sch, user, replace_future=False)
-    m.reconcile_dose_lifecycle(s, user, now)
-    s.commit()
-
     meds = {
         med.id: med
         for med in s.scalars(select(m.Medication).where(m.Medication.user_id == user.id)).all()
     }
+    m._reconcile_user_doses(user, s, zone, meds, now=now)
     candidates: list[dict[str, Any]] = []
     lead = timedelta(minutes=int(prefs.lead_minutes or 0))
     overdue_delay = (
@@ -473,6 +467,7 @@ def evaluate_user_notifications(m: Any, s: Any, user: Any, now: datetime | None 
         scheduled = dose.scheduled_at.replace(tzinfo=m.UTC) if dose.scheduled_at.tzinfo is None else dose.scheduled_at
         local_stamp = scheduled.astimezone(zone).strftime("%H:%M")
         dose_text = f"{_format_qty(med.dose_quantity)} {med.dose_unit}"
+        meal_hint = f" · {med.meal_timing.strip()}" if getattr(med, "meal_timing", "").strip() else ""
         note_hint = f" · {med.instructions.strip()[:55]}" if med.instructions.strip() else ""
 
         taken_tok = create_dose_action_token(m, user.id, dose.id, "taken", scheduled + timedelta(hours=48))
@@ -501,7 +496,7 @@ def evaluate_user_notifications(m: Any, s: Any, user: Any, now: datetime | None 
                         "dedupe_key": f"dose:{dose.id}:due:{prefs.lead_minutes}",
                         "tag": f"dose-{dose.id}",
                         "title": title,
-                        "body": f"Take {dose_text} at {local_stamp}{note_hint}",
+                        "body": f"Take {dose_text} at {local_stamp}{meal_hint}{note_hint}",
                         "url": "/schedule",
                         "tags": "pill,alarm_clock",
                         "priority": 4,
@@ -519,7 +514,7 @@ def evaluate_user_notifications(m: Any, s: Any, user: Any, now: datetime | None 
                     "dedupe_key": f"dose:{dose.id}:overdue",
                     "tag": f"dose-{dose.id}",
                     "title": f"Overdue: {med.name} {med.strength}",
-                    "body": f"Scheduled {local_stamp} · {dose_text}{note_hint}",
+                    "body": f"Scheduled {local_stamp} · {dose_text}{meal_hint}{note_hint}",
                     "url": "/schedule",
                     "tags": "warning,pill",
                     "priority": 4,
