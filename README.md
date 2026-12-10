@@ -1,13 +1,14 @@
 # MediMate
 
-> A private, browser-based medication manager: track medicines and daily doses, receive phone and smartwatch reminders with one-tap confirmation, keep a running stock count, scan prescriptions with AI review, and ask a consent-gated AI assistant about your own plan.
+> A private medication manager web & mobile app: install the standalone Android `.apk` or iPhone Home Screen app, track medicines and daily doses, receive direct phone and smartwatch reminders with one-tap confirmation, keep a running stock count, scan prescriptions with AI review, and ask a consent-gated AI assistant about your own plan.
 
-MediMate helps anyone taking one or several medicines keep a single accurate record of what they take, when, and how much stock they have left. Prescriptions can be photographed and transcribed by Google Gemini for human review before saving, personal records reach the AI only for categories explicitly enabled by the user, and scheduled reminders deliver directly to phones and smartwatches via installable PWA Web Push or an `ntfy` relay.
+MediMate helps anyone taking one or several medicines keep a single accurate record of what they take, when, and how much stock they have left. Prescriptions can be photographed and transcribed by Google Gemini for human review before saving, personal records reach the AI only for categories explicitly enabled by the user, and scheduled reminders deliver directly from MediMate itself — either via the downloadable **MediMate Android App (`.apk`)** (with exact offline `AlarmManager` alarms and Wear OS / Galaxy Watch buttons) or via direct Home Screen PWA Web Push on iPhone / Apple Watch.
 
 ![React 18](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
 ![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2-D71F00)
+![Android APK](https://img.shields.io/badge/Android-MediMate%20APK-0F8B8D?logo=android&logoColor=white)
 ![PWA Web Push](https://img.shields.io/badge/PWA-Web%20Push-0F8B8D)
 ![Google Gemini](https://img.shields.io/badge/AI-Google%20Gemini-4285F4?logo=google&logoColor=white)
 
@@ -43,7 +44,7 @@ MediMate helps anyone taking one or several medicines keep a single accurate rec
 | **Medicines** | Add, edit, search and filter medicines (name, generic name, strength, form, route, dose, instructions, dates, prescriber). Medicines can be paused, completed, discontinued or reactivated; history is kept. |
 | **Daily schedule** | Daily, selected-weekday or one-time dose times. Dose events are generated in the profile's time zone, including daylight-saving edge cases. Each dose is marked **Taken**, **Skipped** or **Missed**, and can be corrected later. |
 | **Dose status** | Unconfirmed doses become *Overdue* at their scheduled time and *Missed* after a grace period (`MISSED_DOSE_GRACE_MINUTES`, default 120). These labels mean "not confirmed in the app", not "not taken". |
-| **Phone & smartwatch alerts** | Background scheduler dispatches due (0–60 min lead time), overdue follow-up, missed-window, and daily low-stock alerts via PWA Web Push (VAPID) and/or `ntfy`, with quiet-hours support and one-tap **Mark Taken** / **Skip** actions. |
+| **Phone & smartwatch alerts** | Standalone **MediMate Android App (`.apk`)** with native `AlarmManager` exact alarms, `WorkManager` sync, and lock-screen/Wear OS **Mark Taken** & **Skip** actions — plus Home Screen PWA Web Push (VAPID) for iPhone & Apple Watch, due (0–30 min lead), overdue, missed, low-stock, and quiet-hours controls. |
 | **Stock tracking** | Per-medicine stock record with additions, signed adjustments and inventory counts. Marking a dose *Taken* deducts it; changing it back reverses the deduction. Low-stock alerts use a per-medicine threshold. |
 | **Prescription scan** | Upload a JPG/PNG prescription. Gemini transcribes candidate medicines; the user reviews, corrects, chooses dose times, and confirms. Confirmation creates medicines and schedules in a single transaction and cannot be repeated. |
 | **Dashboard** | Today's doses, progress, items needing attention, low-stock alerts, and PWA app badge sync. |
@@ -151,17 +152,16 @@ Open **http://localhost:5174**. The dev frontend calls the API at `http://localh
 
 ## Phone & smartwatch notifications
 
-MediMate supports two complementary push channels configured in **Settings → Phone & smartwatch alerts**:
+MediMate delivers notifications directly from its own app icon (no third-party notification apps required), configured in **Settings → Phone & smartwatch alerts**:
 
-1. **`ntfy` Phone & Watch Relay (works immediately even from a local HTTP PC)**:
-   - Enable **Enable ntfy push relay**, click **Generate** for a private topic, and click **Save notification settings**.
-   - Install the free **ntfy** app on Android or iPhone, subscribe to your topic, and enable notification mirroring for `ntfy` in Wear OS / Galaxy Wearable / Apple Watch settings.
-   - Click **Send test alert** to verify delivery to both phone and watch.
-   - *(Optional)* Set **Public/LAN App URL** (e.g. an HTTPS tunnel URL or your LAN IP) so **Mark Taken** and **Skip** buttons inside `ntfy` alerts can post directly back to MediMate.
-2. **Native PWA Web Push (no extra app needed when served over HTTPS)**:
+1. **Android App (`MediMate.apk`) + Wear OS / Galaxy Watch (Recommended for Android)**:
+   - Download `MediMate.apk` directly from the sign-in screen, **Settings**, or `/medimate.apk` on your live site (`https://medimate-8w61.onrender.com/medimate.apk`).
+   - Install `MediMate.apk` to get MediMate as a standalone phone app with its own launcher icon, persistent session, camera/gallery prescription scan picker, and direct **MediMate** lock-screen notifications.
+   - Behind the scenes, `SyncWorker` syncs upcoming doses every 15 minutes (and immediately on edits via `@JavascriptInterface`), `AlarmScheduler` schedules exact on-device `AlarmManager` alarms (`BootReceiver` restores them on reboot), and `DoseActionReceiver` handles one-tap **Mark Taken** / **Skip** buttons right from your phone or paired smartwatch even if the cloud instance is sleeping or temporarily offline.
+2. **iPhone, iPad, Apple Watch & Desktop Browsers (Direct PWA Web Push)**:
    - Phone browsers require **HTTPS** for Service Worker `PushManager` subscriptions (`http://localhost` works on the same PC).
-   - **Android + Wear OS / Galaxy Watch**: Open MediMate over HTTPS in Chrome, install or tap **Enable on this device** in **Settings**. Notifications mirror onto paired smartwatches with **Mark Taken** and **Skip** action buttons.
-   - **iPhone + Apple Watch**: Open MediMate over HTTPS in Safari, tap **Share → Add to Home Screen**, open MediMate from the Home Screen icon, then tap **Enable on this device** in **Settings**.
+   - **iPhone + Apple Watch**: Open MediMate over HTTPS in Safari, tap **Share → Add to Home Screen**, open MediMate from your Home Screen icon, then tap **Enable on this device** in **Settings**.
+   - **Desktop / Chrome Web App**: Click **Install Web App** (when prompted) and **Enable on this device** in **Settings** to receive direct MediMate notifications with **Mark Taken** and **Skip** actions.
 
 ## Configuration
 
@@ -241,7 +241,7 @@ Interactive OpenAPI docs are served by FastAPI at **http://127.0.0.1:8000/docs**
 | Area | Endpoints |
 | --- | --- |
 | Health | `GET /health` |
-| Auth | `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/demo`, `POST /api/auth/logout`, `GET /api/auth/me` |
+| Auth | `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/demo`, `POST /api/auth/logout`, `POST /api/auth/mobile-session`, `GET /api/auth/me` |
 | Profile | `GET/PUT /api/profile`; `GET/POST /api/allergies`, `PUT/DELETE /api/allergies/{id}`; same for `/api/conditions` |
 | Medicines | `GET/POST /api/medications`, `GET/PUT /api/medications/{id}` |
 | Stock | `GET/POST /api/medications/{id}/stock` |
@@ -256,11 +256,14 @@ Interactive OpenAPI docs are served by FastAPI at **http://127.0.0.1:8000/docs**
 ## Testing
 
 ```bash
-# Backend: pytest (55 tests)
+# Backend: pytest (57 tests)
 # Linux/macOS:
 PYTHONPATH=backend .venv/bin/pytest -q backend/tests
 # Windows (PowerShell):
 $env:PYTHONPATH='backend'; .\.venv\Scripts\python.exe -m pytest -q backend/tests
+
+# Android unit tests + signed/debug APK build
+cd android && .\gradlew.bat testDebugUnitTest assembleDebug --no-daemon
 
 # Frontend type check + production build
 cd frontend && npm run build
@@ -269,7 +272,8 @@ cd frontend && npm run build
 cd frontend && npm test
 ```
 
-- **Backend tests** cover authentication and per-account isolation, scheduling and time zones, the dose lifecycle, the stock record, prescription review and confirmation, consent filtering, Gemini error handling with a stubbed provider, and phone/smartwatch notifications (quiet hours, deduplication, VAPID subscriptions, `ntfy` payload formatting, and signed Taken/Skip actions). Live Gemini is never called.
+- **Backend tests** cover authentication and per-account isolation, 30-day mobile Bearer sessions & revocation, `.apk` serving headers, scheduling and time zones, the dose lifecycle, the stock record, prescription review and confirmation, consent filtering, Gemini error handling with a stubbed provider, and phone/smartwatch notifications (quiet hours, deduplication, VAPID subscriptions, and signed Taken/Skip actions). Live Gemini is never called.
+- **Android tests** verify pure quiet-hours wrap-around rules and due/overdue/missed `AlarmManager` schedule calculations via JUnit4.
 - **Browser tests** start their own API on port 8099 (database `/tmp/medimate-e2e.db`) and Vite on port 5174, so they never touch your data. Stop any dev server on port 5174 before running them.
 
 ## Docker deployment
@@ -303,10 +307,20 @@ A root [Dockerfile](Dockerfile) is also included for platforms that deploy one w
 
 ```text
 MediMate/
+├── android/
+│   ├── app/src/main/kotlin/com/medimate/app/
+│   │   ├── MainActivity.kt         # Standalone WebView host + MediMateAndroid JS bridge
+│   │   ├── AlarmScheduler.kt       # Exact AlarmManager alerts + quiet-hours logic
+│   │   ├── SyncWorker.kt           # 15-min WorkManager schedule & stock sync
+│   │   ├── DoseAlarmReceiver.kt    # Wake-up notifications with Mark Taken / Skip actions
+│   │   ├── DoseActionReceiver.kt   # Phone & Wear OS / Galaxy Watch action handler
+│   │   └── BootReceiver.kt         # Reschedules exact alarms across device reboots
+│   ├── app/src/test/               # Android JVM unit tests
+│   └── build.gradle.kts
 ├── backend/
 │   ├── app/
-│   │   ├── main.py                 # FastAPI app: models, validation, auth, routes
-│   │   ├── notifications.py        # VAPID Web Push, ntfy relay, signed dose actions, scheduler
+│   │   ├── main.py                 # FastAPI app: models, auth, mobile session, static APK serving
+│   │   ├── notifications.py        # VAPID Web Push, signed dose actions, scheduler
 │   │   └── assistant_retrieval.py  # Direct answers from records + document excerpts
 │   ├── alembic/                    # Database migrations (0001–0004)
 │   ├── tests/                      # pytest suite
@@ -315,11 +329,12 @@ MediMate/
 │   └── .env.example                # Local configuration template
 ├── frontend/
 │   ├── public/
-│   │   ├── manifest.webmanifest    # PWA manifest for Android & iOS Home Screen install
+│   │   ├── medimate.apk            # Signed installable Android APK served at /medimate.apk
+│   │   ├── manifest.webmanifest    # PWA manifest for Home Screen install
 │   │   ├── sw.js                   # Service Worker (push + Taken/Skip notification actions)
 │   │   └── *.png                   # App & watch notification icons
 │   ├── src/
-│   │   ├── main.tsx                # React app: all pages, components & alert settings
+│   │   ├── main.tsx                # React app: all pages, components & app install settings
 │   │   └── styles.css
 │   ├── e2e/                        # Playwright browser tests
 │   ├── nginx.conf                  # Docker web server config
