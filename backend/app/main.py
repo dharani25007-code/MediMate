@@ -55,7 +55,11 @@ if MISSED_DOSE_GRACE_MINUTES < 0:
     raise RuntimeError("MISSED_DOSE_GRACE_MINUTES must be zero or greater")
 
 def stable_database_url(value: str) -> str:
-    """Anchor relative SQLite paths to backend/, independent of process cwd."""
+    """Anchor relative SQLite paths to backend/ and normalize Postgres driver URLs."""
+    if value.startswith("postgres://"):
+        value = "postgresql+psycopg://" + value[len("postgres://"):]
+    elif value.startswith("postgresql://"):
+        value = "postgresql+psycopg://" + value[len("postgresql://"):]
     from sqlalchemy.engine import make_url
     url = make_url(value)
     if url.drivername.startswith("sqlite") and url.database not in (None, "", ":memory:"):
