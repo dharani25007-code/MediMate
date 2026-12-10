@@ -34,7 +34,7 @@ import {
   PackagePlus,
   Pill,
   Plus,
-  RefreshCw,
+  Download,
   Send,
   Settings,
   ShieldCheck,
@@ -86,10 +86,44 @@ function syncAppBadge(count: number) {
     void (count > 0 ? nav.setAppBadge(count) : nav.clearAppBadge?.()).catch(() => undefined);
   }
 }
-function randomNtfyTopic() {
-  const bytes = new Uint8Array(6);
-  crypto.getRandomValues(bytes);
-  return "medimate-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const androidBridge = () => (typeof window !== "undefined" ? (window as Any).MediMateAndroid : undefined);
+const isAndroidWebView = () => Boolean(androidBridge());
+let deferredInstallPrompt: Any | null = null;
+const installListeners = new Set<() => void>();
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e: Event) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    installListeners.forEach((fn) => fn());
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    installListeners.forEach((fn) => fn());
+  });
+}
+function useInstallPrompt() {
+  const [ready, setReady] = useState(Boolean(deferredInstallPrompt));
+  const [installed, setInstalled] = useState(isStandalonePwa());
+  useEffect(() => {
+    const sync = () => {
+      setReady(Boolean(deferredInstallPrompt));
+      setInstalled(isStandalonePwa());
+    };
+    installListeners.add(sync);
+    sync();
+    return () => {
+      installListeners.delete(sync);
+    };
+  }, []);
+  const install = async () => {
+    if (!deferredInstallPrompt) return false;
+    await deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice?.catch(() => undefined);
+    deferredInstallPrompt = null;
+    installListeners.forEach((fn) => fn());
+    return true;
+  };
+  return { ready, installed, install };
 }
 async function api(path: string, options: RequestInit = {}) {
   const res = await fetch(API + path, {
@@ -176,6 +210,7 @@ function FieldLabel({
 function Auth() {
   const nav = useNavigate();
   const { show, message } = useToast();
+  const installPrompt = useInstallPrompt();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [form, setForm] = useState({ email: "", password: "", full_name: "" });
   const login = useMutation<Any, Error, boolean>({
@@ -184,9 +219,12 @@ function Auth() {
         method: "POST",
         body: JSON.stringify(form),
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       client.clear();
       localStorage.setItem("medimate_session", "1");
+      if (isAndroidWebView()) {
+        androidBridge()?.syncAuth?.(data?.token || "", API || window.location.origin);
+      }
       nav("/");
     },
     onError: (e) => show(e.message),
@@ -289,6 +327,23 @@ function Auth() {
         >
           Try the demo account <span>→</span>
         </button>
+        {!isAndroidWebView() && !installPrompt.installed && (
+          <div className="app-install-strip">
+            <p>
+              <b>Get the MediMate app</b> for direct phone &amp; smartwatch alerts with its own icon:
+            </p>
+            <div className="notif-row">
+              <a className="primary app-dl-btn" href="/medimate.apk" download="MediMate.apk">
+                <Download size={15} /> Download Android App (.apk)
+              </a>
+              {installPrompt.ready && (
+                <button type="button" className="secondary" onClick={() => void installPrompt.install()}>
+                  <Smartphone size={15} /> Install Web App
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <p className="fine">
           MediMate AI does not replace your clinician or pharmacist.
         </p>
@@ -314,16 +369,31 @@ function Shell() {
   const [open, setOpen] = useState(false);
   const me = q("me", "/api/auth/me");
   useEffect(() => {
-    if ("serviceWorker" in navigator) {
+    if ("serviceWorker" in navigator && !isAndroidWebView()) {
       navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
-    if (typeof BroadcastChannel === "undefined") return;
-    const channel = new BroadcastChannel("medimate-notifications");
-    channel.onmessage = () => {
+    const refreshFromNative = () => {
       void client.invalidateQueries();
     };
-    return () => channel.close();
+    window.addEventListener("medimate-dose-updated", refreshFromNative);
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("medimate-notifications");
+      channel.onmessage = refreshFromNative;
+    }
+    return () => {
+      window.removeEventListener("medimate-dose-updated", refreshFromNative);
+      channel?.close();
+    };
   }, []);
+  useEffect(() => {
+    if (!me.data || !isAndroidWebView()) return;
+    void api("/api/auth/mobile-session", { method: "POST" })
+      .then((res) => {
+        androidBridge()?.syncAuth?.(res?.token || "", API || window.location.origin);
+      })
+      .catch(() => undefined);
+  }, [me.data?.id]);
   if (me.isLoading) return <Loading />;
   if (me.isError) {
     localStorage.removeItem("medimate_session");
@@ -363,6 +433,7 @@ function Shell() {
             title="Sign out"
             onClick={async () => {
               await api("/api/auth/logout", { method: "POST" });
+              androidBridge()?.clearAuth?.();
               client.clear();
               localStorage.removeItem("medimate_session");
               nav("/login");
@@ -2875,6 +2946,8 @@ function NotificationSettingsCard() {
   const qc = useQueryClient();
   const prefs = q("notif-prefs", "/api/notifications/preferences");
   const history = q("notif-history", "/api/notifications/history");
+  const installPrompt = useInstallPrompt();
+  const nativeAndroid = isAndroidWebView();
   const [form, setForm] = useState({
     enabled: true,
     due_reminders: true,
@@ -2885,13 +2958,7 @@ function NotificationSettingsCard() {
     quiet_hours_enabled: false,
     quiet_start: "22:00",
     quiet_end: "07:00",
-    ntfy_enabled: false,
-    ntfy_server_url: "https://ntfy.sh",
-    ntfy_topic: "",
-    ntfy_token: "",
-    public_base_url: "",
   });
-  const [clearToken, setClearToken] = useState(false);
   const [currentEndpoint, setCurrentEndpoint] = useState("");
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState("");
@@ -2900,7 +2967,7 @@ function NotificationSettingsCard() {
 
   useEffect(() => {
     if (!prefs.data) return;
-    setForm((prev) => ({
+    setForm({
       enabled: !!prefs.data.enabled,
       due_reminders: !!prefs.data.due_reminders,
       overdue_reminders: !!prefs.data.overdue_reminders,
@@ -2910,26 +2977,16 @@ function NotificationSettingsCard() {
       quiet_hours_enabled: !!prefs.data.quiet_hours_enabled,
       quiet_start: prefs.data.quiet_start || "22:00",
       quiet_end: prefs.data.quiet_end || "07:00",
-      ntfy_enabled: !!prefs.data.ntfy_enabled,
-      ntfy_server_url: prefs.data.ntfy_server_url || "https://ntfy.sh",
-      ntfy_topic: prefs.data.ntfy_topic || "",
-      ntfy_token: prev.ntfy_token,
-      public_base_url:
-        prefs.data.public_base_url ||
-        (window.location.hostname !== "localhost" &&
-        window.location.hostname !== "127.0.0.1"
-          ? window.location.origin
-          : ""),
-    }));
+    });
   }, [prefs.data]);
 
   useEffect(() => {
-    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    if (nativeAndroid || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
     navigator.serviceWorker.ready
       .then((reg) => reg.pushManager.getSubscription())
       .then((sub) => setCurrentEndpoint(sub?.endpoint || ""))
       .catch(() => undefined);
-  }, []);
+  }, [nativeAndroid]);
 
   const buildPayload = () => ({
     enabled: form.enabled,
@@ -2941,11 +2998,11 @@ function NotificationSettingsCard() {
     quiet_hours_enabled: form.quiet_hours_enabled,
     quiet_start: form.quiet_start,
     quiet_end: form.quiet_end,
-    ntfy_enabled: form.ntfy_enabled,
-    ntfy_server_url: form.ntfy_server_url,
-    ntfy_topic: form.ntfy_topic,
-    ntfy_token: clearToken ? "" : form.ntfy_token.trim() ? form.ntfy_token.trim() : null,
-    public_base_url: form.public_base_url,
+    ntfy_enabled: false,
+    ntfy_server_url: "https://ntfy.sh",
+    ntfy_topic: "",
+    ntfy_token: null,
+    public_base_url: window.location.origin,
   });
 
   const savePrefs = useMutation({
@@ -2955,9 +3012,8 @@ function NotificationSettingsCard() {
         body: JSON.stringify(buildPayload()),
       }),
     onSuccess: () => {
-      setClearToken(false);
-      setForm((f) => ({ ...f, ntfy_token: "" }));
       setSavedFlag(true);
+      androidBridge()?.syncNow?.();
       void qc.invalidateQueries({ queryKey: ["notif-prefs"] });
     },
   });
@@ -2974,10 +3030,17 @@ function NotificationSettingsCard() {
         method: "PUT",
         body: JSON.stringify(buildPayload()),
       });
+      if (nativeAndroid && androidBridge()?.sendTestNotification) {
+        androidBridge().sendTestNotification();
+        return { channels: ["android-app"] };
+      }
       return api("/api/notifications/test", { method: "POST" });
     },
     onSuccess: (res) => {
-      setTestNotice(`Test sent via ${(res.channels || []).join(" + ") || "push"}.`);
+      const label = (res.channels || []).includes("android-app")
+        ? "MediMate Android app"
+        : (res.channels || []).join(" + ") || "MediMate Push";
+      setTestNotice(`Test notification sent directly from ${label}.`);
       void qc.invalidateQueries({ queryKey: ["notif-prefs"] });
       void qc.invalidateQueries({ queryKey: ["notif-history"] });
     },
@@ -2987,7 +3050,7 @@ function NotificationSettingsCard() {
     setPushError("");
     setTestNotice("");
     if (!window.isSecureContext) {
-      setPushError("Web Push requires HTTPS on phones (localhost works on this PC). Use ntfy below for local HTTP.");
+      setPushError("Open MediMate via HTTPS (or download the MediMate Android App .apk above) to enable notifications on phones.");
       return;
     }
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || typeof Notification === "undefined") {
@@ -3224,163 +3287,108 @@ function NotificationSettingsCard() {
       </div>
 
       <div className="notif-box">
-        <h3><Smartphone size={16} /> <Watch size={16} /> Native PWA Web Push</h3>
-        <div className="notif-row">
-          {thisDeviceSubscribed ? (
-            <span className="pill-ok"><Check size={14} /> Subscribed on this device</span>
-          ) : (
-            <span className="pill-warn">Not subscribed on this browser</span>
-          )}
-          {thisDeviceSubscribed ? (
-            <button type="button" className="secondary" disabled={pushBusy} onClick={disableDevicePush}>
-              Disable on this device
-            </button>
-          ) : (
-            <button type="button" className="secondary" disabled={pushBusy || !prefs.data?.vapid_public_key} onClick={enableDevicePush}>
-              {pushBusy ? "Connecting…" : "Enable on this device"}
-            </button>
-          )}
-        </div>
-        {iosNeedsHomeScreen && (
-          <p className="fine">
-            <b>iPhone &amp; Apple Watch:</b> Open in Safari, tap <b>Share → Add to Home Screen</b>,
-            then open MediMate from your Home Screen icon to allow push notifications.
-          </p>
-        )}
-        {!window.isSecureContext && (
-          <p className="fine">
-            Phone browsers require <b>HTTPS</b> for Web Push (<code>localhost</code> works on this PC).
-            If running locally over HTTP, enable <b>ntfy</b> below to receive instant phone &amp; watch alerts.
-          </p>
-        )}
-        {perm === "denied" && (
-          <p className="fine">Browser notifications are blocked — allow notifications in site settings and retry.</p>
-        )}
-        {pushError && <ErrorBox error={{ message: pushError }} />}
-
-        {subscriptions.length > 0 && (
-          <div className="device-list">
-            {subscriptions.map((sub: Any) => (
-              <div className="device-row" key={sub.id}>
-                <span>
-                  <b>{sub.device_label || "Browser device"}</b>
-                  <small>{sub.last_used_at ? `Last pushed ${new Date(sub.last_used_at).toLocaleString()}` : "Ready to receive alerts"}</small>
-                </span>
-                <button
-                  type="button"
-                  className="secondary"
-                  title="Remove device"
-                  onClick={() => removeSub.mutate(sub.id)}
-                >
-                  <Trash2 size={14} /> Remove
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="notif-box">
-        <h3><Bell size={16} /> ntfy Phone &amp; Watch Relay</h3>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={form.ntfy_enabled}
-            onChange={(e) => {
-              setSavedFlag(false);
-              setForm({ ...form, ntfy_enabled: e.target.checked });
-            }}
-          />
-          <span>
-            <b>Enable ntfy push relay</b>
-            <small>Delivers to Android, iPhone, Wear OS, Galaxy Watch &amp; Apple Watch even from local HTTP</small>
-          </span>
-        </label>
-
-        {form.ntfy_enabled && (
+        <h3><Download size={16} /> <Watch size={16} /> MediMate Mobile &amp; Watch App</h3>
+        {nativeAndroid ? (
           <>
-            <label>
-              ntfy server URL
-              <input
-                value={form.ntfy_server_url}
-                onChange={(e) => {
-                  setSavedFlag(false);
-                  setForm({ ...form, ntfy_server_url: e.target.value });
+            <div className="notif-row">
+              <span className="pill-ok"><Check size={14} /> MediMate Android App installed</span>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  androidBridge()?.requestNotificationAccess?.();
+                  androidBridge()?.syncNow?.();
+                  setTestNotice("Synced exact alarms with the MediMate Android app.");
                 }}
-                placeholder="https://ntfy.sh"
-              />
-            </label>
-            <label>
-              Private topic (keep this secret)
-              <div className="notif-row">
-                <input
-                  style={{ flex: 1, minWidth: 160 }}
-                  value={form.ntfy_topic}
-                  onChange={(e) => {
-                    setSavedFlag(false);
-                    setForm({ ...form, ntfy_topic: e.target.value });
-                  }}
-                  placeholder="medimate-xxxxxxxxxxxx"
-                />
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => {
-                    setSavedFlag(false);
-                    setForm({ ...form, ntfy_topic: randomNtfyTopic() });
-                  }}
-                >
-                  <RefreshCw size={14} /> Generate
+              >
+                Check &amp; sync app alarms
+              </button>
+            </div>
+            <p className="fine">
+              Reminders and one-tap <b>Mark Taken / Skip</b> actions are delivered directly by the MediMate app
+              on your phone and paired Wear OS / Galaxy Watch — even when the screen is locked or offline.
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="notif-row">
+              <a className="primary app-dl-btn" href="/medimate.apk" download="MediMate.apk">
+                <Download size={15} /> Download Android App (.apk)
+              </a>
+              {installPrompt.ready && !installPrompt.installed && (
+                <button type="button" className="secondary" onClick={() => void installPrompt.install()}>
+                  <Smartphone size={15} /> Install Web App
                 </button>
-              </div>
-            </label>
-            <label>
-              Access token (optional)
-              <div className="notif-row">
-                <input
-                  type="password"
-                  style={{ flex: 1, minWidth: 160 }}
-                  value={form.ntfy_token}
-                  onChange={(e) => {
-                    setClearToken(false);
-                    setSavedFlag(false);
-                    setForm({ ...form, ntfy_token: e.target.value });
-                  }}
-                  placeholder={prefs.data?.has_ntfy_token && !clearToken ? "Saved (enter new token to replace)" : "Optional bearer token"}
-                />
-                {prefs.data?.has_ntfy_token && !clearToken && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => {
-                      setClearToken(true);
-                      setSavedFlag(false);
-                    }}
-                  >
-                    Clear token
-                  </button>
-                )}
-              </div>
-            </label>
-            <label>
-              Public/LAN App URL (for watch Taken/Skip buttons)
-              <input
-                value={form.public_base_url}
-                onChange={(e) => {
-                  setSavedFlag(false);
-                  setForm({ ...form, public_base_url: e.target.value });
-                }}
-                placeholder="https://your-medimate-url (optional)"
-              />
-            </label>
+              )}
+              {installPrompt.installed && (
+                <span className="pill-ok"><Check size={14} /> Installed on Home Screen</span>
+              )}
+            </div>
             <ol className="notif-steps">
-              <li>Install the free <b>ntfy</b> app on Android or iPhone and subscribe to your private topic above.</li>
-              <li>Enable notification mirroring for <b>ntfy</b> in your Wear OS, Galaxy Wearable, or Apple Watch app.</li>
-              <li>Leave Public/LAN App URL blank on localhost-only PC setups, or set your HTTPS/LAN URL so watch <b>Mark Taken / Skip</b> buttons confirm doses remotely.</li>
+              <li><b>Android &amp; Wear OS / Galaxy Watch:</b> Download &amp; install <code>MediMate.apk</code> to get the standalone MediMate app with exact offline alarms and direct notifications (no extra app needed).</li>
+              <li><b>iPhone &amp; Apple Watch:</b> Open in Safari, tap <b>Share → Add to Home Screen</b>, open MediMate from your Home Screen icon, then tap <b>Enable on this device</b> below.</li>
             </ol>
           </>
         )}
       </div>
+
+      {!nativeAndroid && (
+        <div className="notif-box">
+          <h3><Smartphone size={16} /> Direct Browser / Home Screen Push</h3>
+          <div className="notif-row">
+            {thisDeviceSubscribed ? (
+              <span className="pill-ok"><Check size={14} /> Subscribed on this device</span>
+            ) : (
+              <span className="pill-warn">Not subscribed on this device</span>
+            )}
+            {thisDeviceSubscribed ? (
+              <button type="button" className="secondary" disabled={pushBusy} onClick={disableDevicePush}>
+                Disable on this device
+              </button>
+            ) : (
+              <button type="button" className="secondary" disabled={pushBusy || !prefs.data?.vapid_public_key} onClick={enableDevicePush}>
+                {pushBusy ? "Connecting…" : "Enable on this device"}
+              </button>
+            )}
+          </div>
+          {iosNeedsHomeScreen && (
+            <p className="fine">
+              <b>iPhone &amp; Apple Watch:</b> Open in Safari, tap <b>Share → Add to Home Screen</b>,
+              then launch MediMate from your Home Screen icon to allow push notifications.
+            </p>
+          )}
+          {!window.isSecureContext && (
+            <p className="fine">
+              Mobile browsers require an <b>HTTPS</b> URL (or the <b>MediMate.apk</b> Android app above) to deliver push notifications.
+            </p>
+          )}
+          {perm === "denied" && (
+            <p className="fine">Notifications are blocked in browser settings — allow notifications for MediMate and retry.</p>
+          )}
+          {pushError && <ErrorBox error={{ message: pushError }} />}
+
+          {subscriptions.length > 0 && (
+            <div className="device-list">
+              {subscriptions.map((sub: Any) => (
+                <div className="device-row" key={sub.id}>
+                  <span>
+                    <b>{sub.device_label || "Browser device"}</b>
+                    <small>{sub.last_used_at ? `Last pushed ${new Date(sub.last_used_at).toLocaleString()}` : "Ready to receive alerts"}</small>
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary"
+                    title="Remove device"
+                    onClick={() => removeSub.mutate(sub.id)}
+                  >
+                    <Trash2 size={14} /> Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="save-row" style={{ flexWrap: "wrap" }}>
         <button
@@ -3564,6 +3572,11 @@ function MutationNotice() {
 }
 const client = new QueryClient({
   mutationCache: new MutationCache({
+    onSuccess: () => {
+      if (isAndroidWebView() && hasSession()) {
+        androidBridge()?.syncNow?.();
+      }
+    },
     onError: (error) =>
       window.dispatchEvent(
         new CustomEvent("mutation-error", { detail: error.message }),
