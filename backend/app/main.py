@@ -887,10 +887,6 @@ def confirm_prescription(prescription_id:int,items:list[ReviewedPrescriptionItem
             recurrence=getattr(item,"recurrence",None)
             weekdays=getattr(item,"weekdays",[])
             if times and not recurrence:raise HTTPException(422,"Choose a recurrence for confirmed schedule times")
-            frequency=item.frequency.casefold()
-            expected=1 if re.search(r"\b(once|one time|1 time)\b",frequency) else 2 if re.search(r"\b(twice|two times|2 times)\b",frequency) else 3 if re.search(r"\b(thrice|three times|3 times)\b",frequency) else None
-            if times and expected and len(times)!=expected:
-                raise HTTPException(422,f"{item.name}: confirmed times do not match the written frequency")
             if recurrence=="weekdays" and (not weekdays or any(day not in range(7) for day in weekdays)):
                 raise HTTPException(422,"Choose valid weekdays for the schedule")
             med_values=item.model_dump(include=set(MedicationIn.model_fields))
