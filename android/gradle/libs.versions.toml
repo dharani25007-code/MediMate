@@ -1,0 +1,17 @@
+[versions]
+androidGradlePlugin = "9.0.1"
+androidxAppcompat = "1.7.0"
+androidxCore = "1.15.0"
+androidxWork = "2.10.0"
+junit = "4.13.2"
+json = "20240303"
+
+[libraries]
+androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "androidxAppcompat" }
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "androidxWork" }
+junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version.ref = "json" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }
