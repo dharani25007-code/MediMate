@@ -256,7 +256,7 @@ Interactive OpenAPI docs are served by FastAPI at **http://127.0.0.1:8000/docs**
 ## Testing
 
 ```bash
-# Backend: pytest (53 tests)
+# Backend: pytest (54 tests)
 # Linux/macOS:
 PYTHONPATH=backend .venv/bin/pytest -q backend/tests
 # Windows (PowerShell):
@@ -290,6 +290,14 @@ docker compose up -d --build
 Open **http://localhost:8080**. Stop with `docker compose down`; add `-v` to also delete the database and uploads.
 
 For a public deployment (required for native phone Web Push), put the stack behind HTTPS, set `COOKIE_SECURE=true`, set `DEMO_MODE=false`, pin `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` in `.env`, and use a strong `JWT_SECRET`.
+
+### Single-container PaaS deployment (Render, Railway, Fly.io, Cloud Run)
+
+A root [Dockerfile](Dockerfile) is also included for platforms that deploy one web service with automatic HTTPS:
+
+- It builds `frontend/dist` and serves both the PWA and `/api` from FastAPI on `$PORT` (default `8000`).
+- Set environment variables on your host: `DATABASE_URL` (PostgreSQL recommended so data persists across deploys), `JWT_SECRET`, `COOKIE_SECURE=true`, `DEMO_MODE=false`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, and optionally `GEMINI_API_KEY`.
+- Keep the web service always-on (non-sleeping) so the background reminder scheduler continues dispatching scheduled doses while no browser tab is open.
 
 ## Project structure
 
