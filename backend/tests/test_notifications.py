@@ -235,3 +235,34 @@ def test_expired_webpush_subscription_is_pruned(notif_workspace, monkeypatch):
 def test_postgres_url_normalization():
     assert m.stable_database_url("postgres://u:p@h:5432/db").startswith("postgresql+psycopg://")
     assert m.stable_database_url("postgresql://u:p@h:5432/db").startswith("postgresql+psycopg://")
+
+
+def test_meal_timing_included_in_due_notifications(notif_workspace, monkeypatch):
+    s, user, _ = notif_workspace
+    captured = []
+
+    import pywebpush
+
+    monkeypatch.setattr(pywebpush, "webpush", lambda **kw: captured.append(kw["data"]))
+    med = m.Medication(
+        user_id=user.id,
+        name="Metformin",
+        strength="500 mg",
+        dose_quantity=1,
+        dose_unit="tablet",
+        meal_timing="Before food",
+        start_date=date(2026, 12, 1),
+    )
+    s.add(med)
+    s.flush()
+    base = datetime(2026, 12, 10, 8, 0, tzinfo=UTC)
+    s.add(m.DoseEvent(user_id=user.id, medication_id=med.id, scheduled_at=base, status="upcoming"))
+    m.subscribe_push(
+        n.PushSubscriptionIn(endpoint="https://push.example.test/meal", keys={"p256dh": "k", "auth": "a"}),
+        user,
+        s,
+    )
+    s.commit()
+
+    n.evaluate_user_notifications(m, s, user, now=base)
+    assert len(captured) == 1 and "Before food" in captured[0]
