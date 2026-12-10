@@ -230,3 +230,8 @@ def test_expired_webpush_subscription_is_pruned(notif_workspace, monkeypatch):
         m.test_notification(user, s)
     assert err.value.status_code == 502
     assert s.scalar(select(func.count()).select_from(m.PushSubscription)) == 0
+
+
+def test_postgres_url_normalization():
+    assert m.stable_database_url("postgres://u:p@h:5432/db").startswith("postgresql+psycopg://")
+    assert m.stable_database_url("postgresql://u:p@h:5432/db").startswith("postgresql+psycopg://")
