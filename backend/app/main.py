@@ -466,7 +466,7 @@ def reconcile_schedule(s:Session,schedule:MedicationSchedule,user:User,days=45,r
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     startup()
-    poll_seconds = max(10, int(os.getenv("REMINDER_POLL_SECONDS", "30")))
+    poll_seconds = max(1, int(os.getenv("REMINDER_POLL_SECONDS", "30")))
     stop_event = asyncio.Event()
     async def _reminder_worker():
         from app import notifications
@@ -476,7 +476,10 @@ async def lifespan(_app: FastAPI):
             except Exception:
                 pass
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=poll_seconds)
+                now = datetime.now(UTC)
+                to_next_minute = 60.15 - (now.second + now.microsecond / 1_000_000)
+                wait_for_s = min(poll_seconds, max(0.5, to_next_minute))
+                await asyncio.wait_for(stop_event.wait(), timeout=wait_for_s)
             except asyncio.TimeoutError:
                 pass
     task = asyncio.create_task(_reminder_worker())
