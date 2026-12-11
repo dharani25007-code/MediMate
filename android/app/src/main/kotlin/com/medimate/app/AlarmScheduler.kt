@@ -83,7 +83,7 @@ object AlarmScheduler {
     val scheduledCodes = HashSet<Int>()
     future.forEach { alert ->
       val pi = buildAlarmIntent(context, alert)
-      scheduleAlarm(am, alert.triggerAtMillis, pi)
+      scheduleAlarm(context, am, alert, pi)
       scheduledCodes.add(alert.requestCode)
     }
     MediMateStore.setScheduledRequestCodes(context, scheduledCodes)
@@ -123,16 +123,43 @@ object AlarmScheduler {
     }
   }
 
-  private fun scheduleAlarm(am: AlarmManager, triggerAtMillis: Long, pi: PendingIntent) {
+  fun canScheduleExact(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    return am.canScheduleExactAlarms()
+  }
+
+  private fun showAppIntent(context: Context): PendingIntent {
+    val open = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    return PendingIntent.getActivity(
+      context,
+      0,
+      open,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+  }
+
+  private fun scheduleAlarm(
+    context: Context,
+    am: AlarmManager,
+    alert: ScheduledAlert,
+    pi: PendingIntent,
+  ) {
+    val triggerAtMillis = alert.triggerAtMillis
+    val exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
     try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (am.canScheduleExactAlarms()) {
-          am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+      if (exactAllowed) {
+        if (alert.kind == "due" || alert.kind == "overdue") {
+          // AlarmClock triggers wake the phone on the exact millisecond even under Doze / OEM battery limits.
+          val info = AlarmManager.AlarmClockInfo(triggerAtMillis, showAppIntent(context))
+          am.setAlarmClock(info, pi)
         } else {
-          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+          am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         }
       } else {
-        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
       }
     } catch (_: SecurityException) {
       am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
