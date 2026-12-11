@@ -105,10 +105,28 @@ object MediMateStore {
         val obj = arr.optJSONObject(i) ?: continue
         if (obj.optInt("id", -1) == doseId) {
           obj.put("status", status)
+          obj.put("recorded_at", java.time.Instant.now().toString())
         }
       }
       setDosesJson(context, arr.toString())
     } catch (_: Exception) {
+    }
+  }
+
+  fun isDoseConfirmedLocally(context: Context, doseId: Int): Boolean {
+    return try {
+      val arr = JSONArray(getDosesJson(context))
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        if (obj.optInt("id", -1) == doseId) {
+          val status = obj.optString("status", "")
+          val recordedAt = obj.optString("recorded_at", "")
+          return status in setOf("taken", "skipped") || (recordedAt.isNotBlank() && recordedAt != "null")
+        }
+      }
+      false
+    } catch (_: Exception) {
+      false
     }
   }
 
