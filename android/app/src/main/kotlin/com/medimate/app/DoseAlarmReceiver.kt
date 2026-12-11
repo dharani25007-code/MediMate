@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
-/** Wakes up at the scheduled medication time and fires the native heads-up & watch notification. */
+/** Fires the native notification immediately on AlarmManager wakeup without blocking on cloud HTTP calls. */
 class DoseAlarmReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val doseId = intent.getIntExtra(EXTRA_DOSE_ID, 0)
@@ -15,25 +15,20 @@ class DoseAlarmReceiver : BroadcastReceiver() {
     val dedupeKey = intent.getStringExtra(EXTRA_DEDUPE_KEY) ?: "${kind}_$doseId"
 
     if (MediMateStore.hasSentKey(context, dedupeKey)) return
+    if (MediMateStore.isDoseConfirmedLocally(context, doseId)) return
 
-    val pendingResult = goAsync()
-    Thread {
-      try {
-        // Quick live check: if the user already marked this dose taken/skipped elsewhere, stay silent.
-        if (ApiClient.fetchDoseStillPendingOrUnknown(context, doseId)) {
-          NotificationHelper.showDoseNotification(
-            context = context,
-            doseId = doseId,
-            kind = kind,
-            title = title,
-            body = body,
-          )
-          MediMateStore.markSentKey(context, dedupeKey)
-        }
-      } finally {
-        pendingResult.finish()
-      }
-    }.start()
+    NotificationHelper.showDoseNotification(
+      context = context,
+      doseId = doseId,
+      kind = kind,
+      title = title,
+      body = body,
+    )
+    MediMateStore.markSentKey(context, dedupeKey)
+
+    if (MediMateStore.getAuthToken(context).isNotBlank()) {
+      SyncScheduler.enqueueImmediateSync(context)
+    }
   }
 
   companion object {
