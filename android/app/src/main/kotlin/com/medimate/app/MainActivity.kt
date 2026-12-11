@@ -44,6 +44,7 @@ class MainActivity : AppCompatActivity() {
 
   private var filePathCallback: ValueCallback<Array<Uri>>? = null
   private var hasFinishedFirstLoad = false
+  private var lastResumeSyncAtMs = 0L
 
   private val notifPermissionLauncher =
     registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -130,6 +131,15 @@ class MainActivity : AppCompatActivity() {
     } catch (_: Exception) {
     }
     super.onStop()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    val now = System.currentTimeMillis()
+    if (MediMateStore.getAuthToken(this).isNotBlank() && now - lastResumeSyncAtMs > 10_000L) {
+      lastResumeSyncAtMs = now
+      SyncScheduler.enqueueImmediateSync(this)
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -297,6 +307,32 @@ class MainActivity : AppCompatActivity() {
     @JavascriptInterface
     fun syncNow() {
       SyncScheduler.enqueueImmediateSync(this@MainActivity)
+    }
+
+    @JavascriptInterface
+    fun syncSnapshot(prefsJson: String, dosesJson: String) {
+      if (prefsJson.isNotBlank() && prefsJson != "undefined" && prefsJson != "null") {
+        MediMateStore.setPrefsJson(this@MainActivity, prefsJson)
+      }
+      if (dosesJson.isNotBlank() && dosesJson != "undefined" && dosesJson != "null") {
+        MediMateStore.setDosesJson(this@MainActivity, dosesJson)
+      }
+      AlarmScheduler.evaluateAndSchedule(this@MainActivity, fireImmediateMissedDuringSync = false)
+    }
+
+    @JavascriptInterface
+    fun hasExactAlarmPermission(): Boolean = AlarmScheduler.canScheduleExact(this@MainActivity)
+
+    @JavascriptInterface
+    fun openExactAlarmSettings() {
+      runOnUiThread {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !AlarmScheduler.canScheduleExact(this@MainActivity)) {
+          val intent = Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+            data = Uri.parse("package:$packageName")
+          }
+          startActivity(intent)
+        }
+      }
     }
 
     @JavascriptInterface
