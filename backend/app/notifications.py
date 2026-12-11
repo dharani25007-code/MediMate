@@ -289,6 +289,7 @@ def _send_web_push(m: Any, s: Any, subscriptions: list[Any], payload: dict[str, 
                 vapid_private_key=vapid,
                 vapid_claims={"sub": subject},
                 ttl=3600,
+                headers={"Urgency": "high"},
                 timeout=10,
             )
             sub.last_used_at = m.NOW()
