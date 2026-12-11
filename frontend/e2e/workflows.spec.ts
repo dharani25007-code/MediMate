@@ -109,8 +109,16 @@ test("medicine schedule and stock remain connected", async ({ page }) => {
   await expect(savedSchedule).toContainText("23:59");
 
   await page.getByRole("link", { name: "Medicines", exact: true }).click();
+  const medCard = page.locator(".med-card").filter({ hasText: "Test medicine" });
+  await expect(medCard).toContainText("23:59");
+  await medCard.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page.getByLabel("Schedule time 1")).toHaveValue("23:59");
+  await page.getByLabel("Schedule time 1").fill("22:30");
+  await page.getByRole("button", { name: "Save medicine", exact: true }).click();
+  await expect(medCard).toContainText("22:30");
+
   await page.getByRole("button", { name: "Discontinue", exact: true }).click();
-  await expect(page.locator(".med-card").filter({ hasText: "Test medicine" }).getByText("discontinued", { exact: true })).toBeVisible();
+  await expect(medCard.getByText("discontinued", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
   await expect(page.locator(".timeline")).toContainText("Skipped");
   await expect(page.locator(".timeline .dose-row")).toHaveCount(1);
