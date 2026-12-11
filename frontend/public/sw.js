@@ -57,12 +57,17 @@ self.addEventListener("push", (event) => {
     },
   };
   event.waitUntil(
-    Promise.all([
-      self.registration.showNotification(title, options),
-      typeof payload.badgeCount === "number" && self.navigator && "setAppBadge" in self.navigator
-        ? (payload.badgeCount > 0 ? self.navigator.setAppBadge(payload.badgeCount) : self.navigator.clearAppBadge()).catch(() => undefined)
-        : Promise.resolve(),
-    ]),
+    self.registration.getNotifications({ tag: options.tag }).then((existing) => {
+      if (existing.some((item) => item.title === title && options.tag && options.tag.startsWith("dose-"))) {
+        return Promise.resolve();
+      }
+      return Promise.all([
+        self.registration.showNotification(title, options),
+        typeof payload.badgeCount === "number" && self.navigator && "setAppBadge" in self.navigator
+          ? (payload.badgeCount > 0 ? self.navigator.setAppBadge(payload.badgeCount) : self.navigator.clearAppBadge()).catch(() => undefined)
+          : Promise.resolve(),
+      ]);
+    }),
   );
 });
 
