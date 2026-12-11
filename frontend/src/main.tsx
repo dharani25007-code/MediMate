@@ -788,6 +788,16 @@ function Medications() {
     "medications",
     `/api/medications?${new URLSearchParams(status ? { status } : {}).toString()}`,
   );
+  const schedules = q("schedules", "/api/schedules");
+  const schedulesByMed = useMemo(() => {
+    const map = new Map<number, Any[]>();
+    for (const s of schedules.data || []) {
+      const list = map.get(s.medication_id) || [];
+      list.push(s);
+      map.set(s.medication_id, list);
+    }
+    return map;
+  }, [schedules.data]);
   const setMedicationStatus = useMutation({
     mutationFn: ({ medicine, next }: { medicine: Any; next: string }) =>
       api(`/api/medications/${medicine.id}`, {
@@ -859,6 +869,15 @@ function Medications() {
                 {m.frequency || "No frequency entered"}
                 {m.meal_timing && <span className="meal-tag">{m.meal_timing}</span>}
               </p>
+              <p className="med-times-line">
+                <CalendarClock size={13} />{" "}
+                {(schedulesByMed.get(m.id) || []).filter((s: Any) => s.active).length
+                  ? (schedulesByMed.get(m.id) || [])
+                      .filter((s: Any) => s.active)
+                      .map((s: Any) => s.local_time)
+                      .join(" · ")
+                  : "No dose times scheduled"}
+              </p>
               <div className="card-actions">
                 <button onClick={() => setEditing(m)}>Edit</button>
                   {m.status !== "active" && (
@@ -884,6 +903,7 @@ function Medications() {
       {editing && (
         <MedicationModal
           value={editing}
+          existingSchedules={editing.id ? schedulesByMed.get(editing.id) || [] : []}
           close={() => setEditing(null)}
           saved={() => {
             setEditing(null);
@@ -898,12 +918,57 @@ function Medications() {
     </>
   );
 }
+type MedScheduleDraft = {
+  id?: number;
+  local_time: string;
+  recurrence: string;
+  weekdays: number[];
+  start_date: string;
+  end_date: string;
+  active: boolean;
+  removed?: boolean;
+  origSignature?: string;
+};
+const scheduleSig = (s: {
+  local_time: string;
+  recurrence: string;
+  weekdays: number[];
+  start_date: string;
+  end_date: string;
+  active: boolean;
+}) =>
+  JSON.stringify([
+    s.local_time,
+    s.recurrence,
+    [...s.weekdays].sort((a, b) => a - b),
+    s.start_date,
+    s.end_date,
+    s.active,
+  ]);
+const toScheduleDraft = (s: Any): MedScheduleDraft => {
+  const weekdays = String(s.weekday_values || "")
+    .split(",")
+    .filter(Boolean)
+    .map(Number);
+  const draft: MedScheduleDraft = {
+    id: s.id,
+    local_time: s.local_time || "08:00",
+    recurrence: s.recurrence || "daily",
+    weekdays,
+    start_date: s.start_date || todayIso(),
+    end_date: s.end_date || "",
+    active: Boolean(s.active),
+  };
+  return { ...draft, origSignature: scheduleSig(draft) };
+};
 function MedicationModal({
   value,
+  existingSchedules,
   close,
   saved,
 }: {
   value: Any;
+  existingSchedules: Any[];
   close: () => void;
   saved: () => void;
 }) {
@@ -912,10 +977,25 @@ function MedicationModal({
     meal_timing: value.meal_timing || "",
     low_stock_threshold: value.low_stock_threshold ?? "",
   });
+  const [scheduleRows, setScheduleRows] = useState<MedScheduleDraft[]>(() =>
+    existingSchedules.filter((s) => s.active).map(toScheduleDraft),
+  );
+  const [schedulesTouched, setSchedulesTouched] = useState(false);
+  useEffect(() => {
+    if (schedulesTouched) return;
+    setScheduleRows(existingSchedules.filter((s) => s.active).map(toScheduleDraft));
+  }, [existingSchedules, schedulesTouched]);
   const { show, message } = useToast();
   const mutation = useMutation({
-    mutationFn: () =>
-      api(form.id ? `/api/medications/${form.id}` : "/api/medications", {
+    mutationFn: async () => {
+      const activeDrafts = scheduleRows.filter((r) => !r.removed);
+      for (const r of activeDrafts) {
+        if (!r.local_time) throw new Error("Enter a time for every scheduled dose");
+        if (r.recurrence === "weekdays" && !r.weekdays.length) {
+          throw new Error("Choose at least one weekday for Selected weekdays schedules");
+        }
+      }
+      const savedMed = await api(form.id ? `/api/medications/${form.id}` : "/api/medications", {
         method: form.id ? "PUT" : "POST",
         body: JSON.stringify({
           ...form,
@@ -926,10 +1006,83 @@ function MedicationModal({
               ? null
               : Number(form.low_stock_threshold),
         }),
-      }),
+      });
+      const medId = savedMed?.id || form.id;
+      const ops: Promise<unknown>[] = [];
+      for (const row of scheduleRows) {
+        if (row.removed) {
+          if (row.id) ops.push(api(`/api/schedules/${row.id}`, { method: "DELETE" }));
+          continue;
+        }
+        const payload = {
+          medication_id: Number(medId),
+          recurrence: row.recurrence,
+          local_time: row.local_time,
+          start_date: row.start_date || form.start_date || todayIso(),
+          end_date: (row.end_date || form.end_date) || null,
+          weekdays: row.recurrence === "weekdays" ? row.weekdays : [],
+          active: row.active,
+        };
+        if (row.id) {
+          const nextSig = scheduleSig({
+            local_time: payload.local_time,
+            recurrence: payload.recurrence,
+            weekdays: payload.weekdays,
+            start_date: payload.start_date,
+            end_date: row.end_date || "",
+            active: payload.active,
+          });
+          if (nextSig !== row.origSignature) {
+            ops.push(
+              api(`/api/schedules/${row.id}`, {
+                method: "PUT",
+                body: JSON.stringify(payload),
+              }),
+            );
+          }
+        } else {
+          ops.push(
+            api("/api/schedules", {
+              method: "POST",
+              body: JSON.stringify(payload),
+            }),
+          );
+        }
+      }
+      if (ops.length) await Promise.all(ops);
+      return savedMed;
+    },
     onSuccess: saved,
     onError: (e: any) => show(e.message),
   });
+  const addScheduleTime = (time = "08:00") => {
+    setSchedulesTouched(true);
+    setScheduleRows((prev) => [
+      ...prev,
+      {
+        local_time: time,
+        recurrence: "daily",
+        weekdays: [],
+        start_date: form.start_date || todayIso(),
+        end_date: form.end_date || "",
+        active: true,
+      },
+    ]);
+  };
+  const updateRow = (idx: number, patch: Partial<MedScheduleDraft>) => {
+    setSchedulesTouched(true);
+    setScheduleRows((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)),
+    );
+  };
+  const removeRow = (idx: number) => {
+    setSchedulesTouched(true);
+    setScheduleRows((prev) =>
+      prev
+        .map((row, i) => (i === idx ? (row.id ? { ...row, removed: true } : null) : row))
+        .filter(Boolean) as MedScheduleDraft[],
+    );
+  };
   const input = (key: string, label: string, type = "text", req = false) => {
     const id = `med-${key}`;
     return (
@@ -1022,6 +1175,94 @@ function MedicationModal({
             </select>
           </div>
           {input("low_stock_threshold", "Low-stock threshold", "number")}
+          <div className="field full med-times-box">
+            <div className="med-times-head">
+              <div>
+                <b>Scheduled dose times</b>
+                <p className="fine">
+                  View, edit, add, or remove reminder times for this medicine.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  const used = new Set(scheduleRows.filter((r) => !r.removed).map((r) => r.local_time));
+                  const next = ["08:00", "14:00", "20:00", "22:00"].find((t) => !used.has(t)) || "09:00";
+                  addScheduleTime(next);
+                }}
+              >
+                <Plus size={14} /> Add time
+              </button>
+            </div>
+            {scheduleRows.some((r) => !r.removed) ? (
+              <div className="med-times-list">
+                {scheduleRows.map((row, idx) =>
+                  row.removed ? null : (
+                    <div className="med-time-item" key={row.id ? `s-${row.id}` : `new-${idx}`}>
+                      <div className="med-time-controls">
+                        <label>
+                          Dose time
+                          <input
+                            type="time"
+                            aria-label={`Schedule time ${idx + 1}`}
+                            required
+                            value={row.local_time}
+                            onChange={(e) => updateRow(idx, { local_time: e.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Repeat
+                          <select
+                            aria-label={`Schedule repeat ${idx + 1}`}
+                            value={row.recurrence}
+                            onChange={(e) => updateRow(idx, { recurrence: e.target.value })}
+                          >
+                            <option value="daily">Every day</option>
+                            <option value="weekdays">Selected weekdays</option>
+                            <option value="one_time">One time</option>
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          className="med-time-del"
+                          aria-label={`Remove time ${row.local_time}`}
+                          title="Remove dose time"
+                          onClick={() => removeRow(idx)}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                      {row.recurrence === "weekdays" && (
+                        <fieldset className="weekdays">
+                          {WEEKDAYS.map((dayLabel, dayIdx) => (
+                            <button
+                              type="button"
+                              key={dayLabel}
+                              className={row.weekdays.includes(dayIdx) ? "selected" : ""}
+                              onClick={() =>
+                                updateRow(idx, {
+                                  weekdays: row.weekdays.includes(dayIdx)
+                                    ? row.weekdays.filter((d) => d !== dayIdx)
+                                    : [...row.weekdays, dayIdx],
+                                })
+                              }
+                            >
+                              {dayLabel}
+                            </button>
+                          ))}
+                        </fieldset>
+                      )}
+                    </div>
+                  ),
+                )}
+              </div>
+            ) : (
+              <p className="fine">
+                No dose times scheduled yet. Tap <b>Add time</b> above to set daily reminders.
+              </p>
+            )}
+          </div>
           <div className="field full">
             <FieldLabel htmlFor="med-instructions" text="Instructions" />
             <textarea
