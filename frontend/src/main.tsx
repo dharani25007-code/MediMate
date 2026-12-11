@@ -400,6 +400,7 @@ function Shell() {
   }
   return (
     <div className="shell">
+      {open && <div className="aside-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />}
       <aside className={open ? "open" : ""}>
         <div className="brand">
           <HeartPulse /> MediMate <span>AI</span>
@@ -443,12 +444,17 @@ function Shell() {
         </div>
       </aside>
       <div className="mobilebar">
-        <button onClick={() => setOpen(true)}>
-          <Menu />
-        </button>
-        <div className="brand small">
-          <HeartPulse /> MediMate <span>AI</span>
+        <div className="mobilebar-left">
+          <button aria-label="Open menu" onClick={() => setOpen(true)}>
+            <Menu />
+          </button>
+          <div className="brand small">
+            <HeartPulse /> MediMate <span>AI</span>
+          </div>
         </div>
+        <NavLink className="mobilebar-alerts" to="/settings" aria-label="Alert settings">
+          <Bell size={19} />
+        </NavLink>
       </div>
       <main className="content">
         <Routes>
@@ -464,6 +470,28 @@ function Shell() {
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
       </main>
+      <div className="mobile-tabs">
+        <NavLink end to="/">
+          <LayoutDashboard size={20} />
+          <span>Home</span>
+        </NavLink>
+        <NavLink to="/medications">
+          <Pill size={20} />
+          <span>Meds</span>
+        </NavLink>
+        <NavLink to="/scan">
+          <FileScan size={20} />
+          <span>Scan</span>
+        </NavLink>
+        <NavLink to="/assistant">
+          <Bot size={20} />
+          <span>AI Chat</span>
+        </NavLink>
+        <NavLink to="/settings">
+          <Bell size={20} />
+          <span>Alerts</span>
+        </NavLink>
+      </div>
     </div>
   );
 }
@@ -530,10 +558,10 @@ function Dashboard() {
           <NavLink to="/medications">
             <Plus /> Add medicine
           </NavLink>
-          <NavLink to="/scan">
+          <NavLink className="quick-soft" to="/scan">
             <FileScan /> Scan prescription
           </NavLink>
-          <NavLink to="/settings">
+          <NavLink className="quick-soft" to="/settings">
             <Bell /> Alert settings
           </NavLink>
         </div>
@@ -541,7 +569,9 @@ function Dashboard() {
       {x.is_demo && (
         <div className="demo-banner">
           <AlertTriangle size={18} />
-          <b>Demo account:</b> the health records shown here are sample data.
+          <span>
+            <b>Demo account:</b> the health records shown here are sample data.
+          </span>
         </div>
       )}
       <section className="stats">
@@ -604,6 +634,7 @@ function Dashboard() {
                   innerRadius={52}
                   outerRadius={72}
                   paddingAngle={3}
+                  isAnimationActive={false}
                 >
                   {chart.map((a) => (
                     <Cell key={a.name} fill={a.color} />
@@ -3357,7 +3388,7 @@ function NotificationSettingsCard() {
         </div>
       )}
 
-      <div className="save-row" style={{ flexWrap: "wrap" }}>
+      <div className="save-row">
         <button
           className="primary"
           onClick={() => {
@@ -3371,7 +3402,6 @@ function NotificationSettingsCard() {
         <button
           type="button"
           className="secondary"
-          style={{ marginTop: 14 }}
           onClick={() => {
             setTestNotice("");
             sendTest.mutate();
