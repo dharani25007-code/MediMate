@@ -367,6 +367,17 @@ function Shell() {
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
   const me = q("me", "/api/auth/me");
+  const dashSnap = useQuery({
+    queryKey: ["dashboard", "/api/dashboard"],
+    queryFn: () => api("/api/dashboard"),
+    enabled: Boolean(me.data),
+    refetchInterval: 30_000,
+  });
+  const prefsSnap = useQuery({
+    queryKey: ["notif-prefs", "/api/notifications/preferences"],
+    queryFn: () => api("/api/notifications/preferences"),
+    enabled: Boolean(me.data),
+  });
   useEffect(() => {
     if ("serviceWorker" in navigator && !isAndroidWebView()) {
       navigator.serviceWorker.register("/sw.js").catch(() => undefined);
@@ -393,6 +404,74 @@ function Shell() {
       })
       .catch(() => undefined);
   }, [me.data?.id]);
+  useEffect(() => {
+    if (!me.data || !dashSnap.data?.events || !prefsSnap.data) return;
+    if (isAndroidWebView()) {
+      androidBridge()?.syncSnapshot?.(
+        JSON.stringify(prefsSnap.data),
+        JSON.stringify(dashSnap.data.events),
+      );
+      return;
+    }
+    const prefs = prefsSnap.data;
+    if (!prefs.enabled || !prefs.due_reminders || typeof Notification === "undefined" || Notification.permission !== "granted") {
+      return;
+    }
+    const inQuietHours = (ms: number, tz?: string) => {
+      if (!prefs.quiet_hours_enabled || !prefs.quiet_start || !prefs.quiet_end || prefs.quiet_start === prefs.quiet_end) return false;
+      const hm = new Date(ms).toLocaleTimeString("en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        ...(tz ? { timeZone: tz } : {}),
+      });
+      return prefs.quiet_start < prefs.quiet_end
+        ? hm >= prefs.quiet_start && hm < prefs.quiet_end
+        : hm >= prefs.quiet_start || hm < prefs.quiet_end;
+    };
+    const leadMs = Number(prefs.lead_minutes || 0) * 60_000;
+    const now = Date.now();
+    const timers: number[] = [];
+    for (const ev of dashSnap.data.events) {
+      if (ev.status !== "upcoming" || ev.recorded_at) continue;
+      const iso = /Z$|[+-]\d{2}:\d{2}$/.test(ev.scheduled_at) ? ev.scheduled_at : `${ev.scheduled_at}Z`;
+      const dueMs = new Date(iso).getTime() - leadMs;
+      const delay = dueMs - now;
+      if (Number.isNaN(delay) || delay < -1500 || delay > 6 * 3600_000) continue;
+      if (inQuietHours(Math.max(dueMs, now), ev.profile_timezone)) continue;
+      const key = `medimate_exact_${ev.id}_${prefs.lead_minutes || 0}`;
+      if (localStorage.getItem(key)) continue;
+      const med = ev.medication || {};
+      const title = prefs.lead_minutes > 0
+        ? `In ${prefs.lead_minutes}m: ${med.name || "Medicine"} ${med.strength || ""}`.trim()
+        : `Due now: ${med.name || "Medicine"} ${med.strength || ""}`.trim();
+      const body = `Take ${med.dose_quantity ?? 1} ${med.dose_unit || "dose"} at ${dayName(ev.scheduled_at, ev.profile_timezone)}${med.meal_timing ? ` · ${med.meal_timing}` : ""}`;
+      const id = window.setTimeout(() => {
+        if (localStorage.getItem(key)) return;
+        localStorage.setItem(key, "1");
+        const opts: NotificationOptions = {
+          body,
+          icon: "/icon-192.png",
+          badge: "/badge-72.png",
+          tag: `dose-${ev.id}`,
+          requireInteraction: true,
+        };
+        if ("serviceWorker" in navigator) {
+          void navigator.serviceWorker.ready
+            .then((reg) => reg.showNotification(title, opts))
+            .catch(() => {
+              try { new Notification(title, opts); } catch {}
+            });
+        } else {
+          try { new Notification(title, opts); } catch {}
+        }
+      }, Math.max(0, delay));
+      timers.push(id);
+    }
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [me.data, dashSnap.data, prefsSnap.data]);
   if (me.isLoading) return <Loading />;
   if (me.isError) {
     localStorage.removeItem("medimate_session");
@@ -3536,6 +3615,9 @@ function NotificationSettingsCard() {
                 className="secondary"
                 onClick={() => {
                   androidBridge()?.requestNotificationAccess?.();
+                  if (androidBridge()?.hasExactAlarmPermission && !androidBridge().hasExactAlarmPermission()) {
+                    androidBridge().openExactAlarmSettings?.();
+                  }
                   androidBridge()?.syncNow?.();
                   setTestNotice("Synced exact alarms with the MediMate Android app.");
                 }}
@@ -3544,8 +3626,8 @@ function NotificationSettingsCard() {
               </button>
             </div>
             <p className="fine">
-              Reminders and one-tap <b>Mark Taken / Skip</b> actions are delivered directly by the MediMate app
-              on your phone and paired Wear OS / Galaxy Watch — even when the screen is locked or offline.
+              Exact alarm clock scheduling and one-tap <b>Mark Taken / Skip</b> actions run natively on your
+              phone and paired Wear OS / Galaxy Watch — even when the screen is locked or offline.
             </p>
           </>
         ) : (
